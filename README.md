@@ -74,11 +74,26 @@ non-throwing **PsPowerCfg.Safe** class and write a single **ErrorRecord**.
 Later imports load the cached DLL instead of starting the compiler. To force a rebuild, delete that
 folder.
 
+Elevated sessions use `$env:ProgramData\PsPowerCFG` instead, which only Administrators and SYSTEM
+can access. Any unelevated process of the same user can write to `$env:LOCALAPPDATA`, so an elevated
+session doesn't load code from there. If that folder exists with other permissions, the module warns
+and compiles in memory.
+
 The C# must stay C# 5 syntax, because Windows PowerShell 5.1 compiles it with the .NET Framework
 compiler.
 
 `Add-Type` is blocked in Constrained Language Mode (WDAC or AppLocker script enforcement), so the
 module doesn't import there.
+
+## Changes in 1.6.1
+
+- `Get-PowerScheme | Export-PowerScheme` writes one file per scheme. Before, every scheme went to
+  the first scheme's file. With **Path** and more than one scheme, only the first is written and
+  each of the others is an error.
+- Export functions return a file only when this run wrote it. Before, a file left by an earlier run
+  was returned as new when `powercfg.exe` exited 0 without writing anything. A failed export now
+  leaves an existing file unchanged.
+- Elevated sessions no longer load the native layer from the per-user cache.
 
 ## Changes in 1.6.0
 

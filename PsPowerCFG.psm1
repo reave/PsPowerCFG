@@ -10,15 +10,74 @@ if ([System.Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
 #
 # Native\PsPowerCfg.Native.cs is compiled once and cached as a DLL under
 # %LOCALAPPDATA%\PsPowerCFG\cache, keyed by PowerShell edition, CLR version and
-# a hash of the source. Later imports load the cached DLL with no compiler
-# invocation (csc.exe on 5.1 costs 1-2 s). If the cache is unusable we fall
-# back to an in-memory compile. Re-importing in the same session is a no-op
-# because the type already exists.
+# a hash of the source. Elevated sessions use %ProgramData%\PsPowerCFG instead,
+# which only Administrators and SYSTEM can write: a DLL in %LOCALAPPDATA% may
+# have been put there by any unelevated process of the same user. Later imports
+# load the cached DLL with no compiler invocation (csc.exe on 5.1 costs 1-2 s).
+# If the cache is unusable we fall back to an in-memory compile. Re-importing in
+# the same session is a no-op because the type already exists.
 # ---------------------------------------------------------------------------
+function Get-PsPowerCfgAdminCache {
+    <#
+    .SYNOPSIS
+        Returns the cache folder for elevated sessions, or nothing when it cannot be trusted.
+    .DESCRIPTION
+        Creates %ProgramData%\PsPowerCFG with full control for Administrators and SYSTEM
+        only. Users can create folders in %ProgramData%, so a folder that already exists is
+        used only when it is a real folder, Administrators or SYSTEM own it, and nobody else
+        has any access. Otherwise the caller compiles in memory.
+    .EXAMPLE
+        $cacheDir = Get-PsPowerCfgAdminCache
+
+        Runs once while the module imports, then is removed from the module scope.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+
+    $programData = [System.Environment+SpecialFolder]::CommonApplicationData
+    $path = [System.IO.Path]::Combine([System.Environment]::GetFolderPath($programData), 'PsPowerCFG')
+    $dir = [System.IO.DirectoryInfo]::new($path)
+    # BUILTIN\Administrators and SYSTEM.
+    $trusted = 'S-1-5-32-544', 'S-1-5-18'
+    $sidType = [System.Security.Principal.SecurityIdentifier]
+    $isCore = $PSVersionTable.PSEdition -eq 'Core'
+
+    if (-not $dir.Exists) {
+        $acl = [System.Security.AccessControl.DirectorySecurity]::new()
+        # Owner and DACL are set as the folder is created, so there is no moment when it is open.
+        $acl.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)')
+        if ($isCore) {
+            [System.IO.FileSystemAclExtensions]::Create($dir, $acl)
+        } else {
+            $dir.Create($acl)
+        }
+        $dir.Refresh()
+    }
+
+    $acl = if ($isCore) {
+        [System.IO.FileSystemAclExtensions]::GetAccessControl($dir)
+    } else {
+        $dir.GetAccessControl()
+    }
+    $isTrusted = $trusted -contains $acl.GetOwner($sidType).Value
+    foreach ($rule in $acl.GetAccessRules($true, $true, $sidType)) {
+        if ($trusted -notcontains $rule.IdentityReference.Value) { $isTrusted = $false }
+    }
+    $dir.Refresh()
+    if ($dir.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { $isTrusted = $false }
+    if (-not $isTrusted) {
+        Write-Warning -Message ("PsPowerCFG: not using the cache in $path, because an account other than " +
+            'Administrators or SYSTEM owns it or can access it. Delete that folder to fix this.')
+        return
+    }
+    $path
+}
+
 function Initialize-PsPowerCfgNative {
     <#
     .SYNOPSIS
-        Loads the native layer (PsPowerCfg.* types) from the per-user DLL cache,
+        Loads the native layer (PsPowerCfg.* types) from the DLL cache,
         compiling it first when needed.
     .EXAMPLE
         Initialize-PsPowerCfgNative
@@ -62,10 +121,16 @@ function Initialize-PsPowerCfgNative {
     try {
         $edition = if ($PSVersionTable.PSEdition -eq 'Core') { 'core' } else { 'desktop' }
         $clr = [System.Environment]::Version
-        $localAppData = [System.Environment+SpecialFolder]::LocalApplicationData
-        $cacheRoot = [System.Environment]::GetFolderPath($localAppData)
-        if ($cacheRoot) {
-            $cacheDir = [System.IO.Path]::Combine($cacheRoot, 'PsPowerCFG', 'cache')
+        $principal = [System.Security.Principal.WindowsPrincipal]::new(
+            [System.Security.Principal.WindowsIdentity]::GetCurrent())
+        if ($principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            $cacheDir = Get-PsPowerCfgAdminCache
+        } else {
+            $localAppData = [System.Environment+SpecialFolder]::LocalApplicationData
+            $cacheRoot = [System.Environment]::GetFolderPath($localAppData)
+            $cacheDir = if ($cacheRoot) { [System.IO.Path]::Combine($cacheRoot, 'PsPowerCFG', 'cache') }
+        }
+        if ($cacheDir) {
             $dllName = 'PsPowerCfg.Native.{0}.{1}{2}.{3}.dll' -f $hash, $edition, $clr.Major, $clr.Minor
             $dllPath = [System.IO.Path]::Combine($cacheDir, $dllName)
         }
@@ -119,7 +184,7 @@ function Initialize-PsPowerCfgNative {
 }
 
 Initialize-PsPowerCfgNative
-Remove-Item -Path Function:\Initialize-PsPowerCfgNative
+Remove-Item -Path Function:\Initialize-PsPowerCfgNative, Function:\Get-PsPowerCfgAdminCache
 
 # Type data is added here with -Force instead of TypesToProcess, so importing a
 # second copy of the module from another folder does not fail with

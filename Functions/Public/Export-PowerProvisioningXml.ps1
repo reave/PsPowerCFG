@@ -45,27 +45,11 @@ function Export-PowerProvisioningXml {
 
     Assert-IsAdmin -Cmdlet $PSCmdlet
     $target = Resolve-OutputPath -Cmdlet $PSCmdlet -Path $OutFile -Extension '.xml'
-    $arguments = @('/pxml', '/output', $target)
+    $arguments = @('/pxml', '/output', '{output}')
     if ($Version) { $arguments += @('/version', $Version) }
     if ($Name) { $arguments += @('/name', $Name) }
     if ($PSBoundParameters.ContainsKey('Id')) { $arguments += @('/id', $Id.ToString()) }
     if ($Owner) { $arguments += @('/owner', $Owner) }
 
-    $invokeParams = @{
-        Cmdlet           = $PSCmdlet
-        ArgumentList     = $arguments
-        WorkingDirectory = [System.IO.Path]::GetDirectoryName($target)
-    }
-    $stdout = Invoke-PowerCfg @invokeParams
-    if (-not [System.IO.File]::Exists($target)) {
-        $detail = if ($stdout -and $stdout.Trim()) { ' powercfg said: ' + $stdout.Trim() } else { '' }
-        $exception = [System.IO.FileNotFoundException]::new(
-            "powercfg /pxml exited 0 but did not create $target.$detail", $target)
-        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new(
-                $exception,
-                'ReportNotCreated',
-                [System.Management.Automation.ErrorCategory]::InvalidResult,
-                $target))
-    }
-    [System.IO.FileInfo]::new($target)
+    Invoke-PowerCfgOutputFile -Cmdlet $PSCmdlet -ArgumentList $arguments -Target $target
 }

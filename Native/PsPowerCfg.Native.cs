@@ -12,6 +12,10 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 
+// Every import is a Windows DLL. Without this the runtime looks next to this
+// assembly first, and the per-user cache folder is writable without elevation.
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
 namespace PsPowerCfg
 {
     public enum PowerDataAccessor : uint
