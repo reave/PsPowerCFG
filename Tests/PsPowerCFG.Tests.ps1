@@ -1050,4 +1050,30 @@ try {
         }
         $output.Trim() | Should -Be 'CLEAN'
     }
+
+    Context 'elevated cache folder' -Skip:(-not $isAdmin) {
+        BeforeAll {
+            $script:adminCache = Join-Path -Path $env:ProgramData -ChildPath 'PsPowerCFG'
+            $manifest = [IO.Path]::GetFullPath((Join-Path -Path $PSScriptRoot -ChildPath '..\PsPowerCFG.psd1'))
+            $command = "Import-Module '$manifest'; 'LOCATION=' + [PsPowerCfg.PowerApi].Assembly.Location"
+            $exe = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+            $script:import = { & $exe -NoProfile -ExecutionPolicy Bypass -Command $command 2>&1 | Out-String }
+        }
+        It 'loads the DLL from a folder only Administrators and SYSTEM can access' {
+            (& $script:import) -replace '\s' | Should -BeLike "LOCATION=$script:adminCache\PsPowerCfg.Native.*.dll"
+            $sids = (Get-Acl -LiteralPath $script:adminCache).GetAccessRules(
+                $true, $true, [Security.Principal.SecurityIdentifier]).IdentityReference.Value
+            ($sids | Sort-Object -Unique) -join ',' | Should -Be 'S-1-5-18,S-1-5-32-544'
+        }
+        It 'warns and compiles in memory when another account has access to the folder' {
+            $null = icacls.exe $script:adminCache /grant '*S-1-5-32-545:(OI)(CI)M'
+            try {
+                $output = & $script:import
+            } finally {
+                $null = icacls.exe $script:adminCache /remove '*S-1-5-32-545'
+            }
+            $output | Should -Match 'not using the cache'
+            $output | Should -Match 'LOCATION=\s*$'
+        }
+    }
 }
