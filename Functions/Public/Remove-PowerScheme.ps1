@@ -30,7 +30,13 @@ function Remove-PowerScheme {
 
     process {
         foreach ($g in $Guid) {
-            if ($g -eq [PsPowerCfg.PowerApi]::GetActiveScheme()) {
+            $active = [PsPowerCfg.Safe]::GetActiveScheme()
+            if ($active.Failed) {
+                $errorId = 'GetActivePowerSchemeFailed'
+                $PSCmdlet.WriteError((New-NativeErrorRecord -Result $active -ErrorId $errorId -TargetObject $g))
+                continue
+            }
+            if ($g -eq $active.Value) {
                 $exception = [System.InvalidOperationException]::new(
                     "Power scheme $g is active and cannot be deleted. Activate another scheme first.")
                 $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new(

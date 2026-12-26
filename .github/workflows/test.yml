@@ -27,6 +27,8 @@ jobs:
       # The runner is a disposable VM and runs elevated, so the tests that change schemes,
       # settings and overrides are safe here.
       PSPOWERCFG_MUTATING: '1'
+      # Also run the tests whose changes cannot be undone.
+      PSPOWERCFG_DISPOSABLE: '1'
     steps:
       - uses: actions/checkout@v5
 

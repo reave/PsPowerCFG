@@ -39,8 +39,14 @@ function Set-PowerSettingAttribute {
         if ($Subgroup) {
             $subGuid = Resolve-PowerGuid -Cmdlet $PSCmdlet -Value $Subgroup -Kind Subgroup
         } else {
-            $activeScheme = [PsPowerCfg.PowerApi]::GetActiveScheme()
-            $subGuid = [PsPowerCfg.PowerApi]::FindSubgroup($activeScheme, $setGuid)
+            $activeScheme = Resolve-PowerGuid -Cmdlet $PSCmdlet -Value 'SCHEME_CURRENT' -Kind Scheme
+            $r = [PsPowerCfg.Safe]::FindSubgroup($activeScheme, $setGuid)
+            if ($r.Failed) {
+                $record = New-NativeErrorRecord -Result $r -ErrorId 'PowerSettingNotFound' -TargetObject $Setting
+                $PSCmdlet.WriteError($record)
+                return
+            }
+            $subGuid = $r.Value
         }
         if ($null -eq $subGuid) {
             $exception = [System.Management.Automation.ItemNotFoundException]::new(

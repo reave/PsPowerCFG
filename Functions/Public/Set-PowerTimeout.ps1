@@ -48,6 +48,15 @@ function Set-PowerTimeout {
         [switch]$PassThru
     )
 
+    if (-not ($PSBoundParameters.ContainsKey('AcMinutes') -or $PSBoundParameters.ContainsKey('DcMinutes'))) {
+        $exception = [System.ArgumentException]::new('Specify -AcMinutes, -DcMinutes or both.')
+        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new(
+                $exception,
+                'NoValueSpecified',
+                [System.Management.Automation.ErrorCategory]::InvalidArgument,
+                $null))
+    }
+
     $map = @{
         Monitor   = @('SUB_VIDEO', 'VIDEOIDLE')
         Disk      = @('SUB_DISK', 'DISKIDLE')

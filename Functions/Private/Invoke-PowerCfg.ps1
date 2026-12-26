@@ -28,7 +28,11 @@ function Invoke-PowerCfg {
         [string[]]$ArgumentList,
 
         # Working directory for powercfg.exe. Some options write relative files there.
-        [string]$WorkingDirectory
+        [string]$WorkingDirectory,
+
+        # Return the output even when powercfg.exe fails, for options that also fail when
+        # there is nothing to list.
+        [switch]$IgnoreExitCode
     )
 
     # Windows PowerShell 5.1 has no ProcessStartInfo.ArgumentList, so build a
@@ -60,19 +64,25 @@ function Invoke-PowerCfg {
     Write-Verbose -Message "powercfg.exe $($psi.Arguments)"
     $process = [System.Diagnostics.Process]::new()
     $process.StartInfo = $psi
+    $started = $false
     try {
         [void]$process.Start()
-        # Read stderr asynchronously so neither pipe can fill and deadlock.
+        $started = $true
+        # Read both pipes asynchronously so neither can fill and deadlock.
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
         $stderrTask = $process.StandardError.ReadToEndAsync()
-        $stdout = $process.StandardOutput.ReadToEnd()
-        $process.WaitForExit()
+        # Wait in short steps: PowerShell cannot stop a pipeline (Ctrl+C) inside a
+        # blocking .NET call, only between statements.
+        while (-not $process.WaitForExit(100)) { continue }
+        $stdout = $stdoutTask.GetAwaiter().GetResult()
         $stderr = $stderrTask.GetAwaiter().GetResult()
         $exitCode = $process.ExitCode
     } finally {
+        if ($started -and -not $process.HasExited) { $process.Kill() }
         $process.Dispose()
     }
 
-    if ($exitCode -ne 0) {
+    if ($exitCode -ne 0 -and -not $IgnoreExitCode) {
         $message = (($stderr, $stdout) | Where-Object -FilterScript { $_ -and $_.Trim() } | Select-Object -First 1)
         if (-not $message) { $message = 'no output' }
         $exception = [System.ComponentModel.Win32Exception]::new(

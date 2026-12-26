@@ -123,7 +123,8 @@ function Initialize-PsPowerCfgNative {
         $clr = [System.Environment]::Version
         $principal = [System.Security.Principal.WindowsPrincipal]::new(
             [System.Security.Principal.WindowsIdentity]::GetCurrent())
-        if ($principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        $isElevated = $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+        if ($isElevated) {
             $cacheDir = Get-PsPowerCfgAdminCache
         } else {
             $localAppData = [System.Environment+SpecialFolder]::LocalApplicationData
@@ -146,7 +147,15 @@ function Initialize-PsPowerCfgNative {
                 # Compile to a unique temp name, then rename, so concurrent
                 # imports never load a half-written file.
                 $tmp = '{0}.{1}.tmp' -f $dllPath, [System.Guid]::NewGuid().ToString('N')
-                Add-Type -TypeDefinition $source -OutputAssembly $tmp -OutputType Library -ErrorAction Stop
+                # csc.exe on 5.1 works in %TMP%. In an elevated session, move that to the
+                # admin-only folder, so unelevated processes cannot change the files it reads.
+                $savedTemp = $env:TMP, $env:TEMP
+                try {
+                    if ($isElevated) { $env:TMP = $env:TEMP = $cacheDir }
+                    Add-Type -TypeDefinition $source -OutputAssembly $tmp -OutputType Library -ErrorAction Stop
+                } finally {
+                    $env:TMP, $env:TEMP = $savedTemp
+                }
                 try {
                     [System.IO.File]::Move($tmp, $dllPath)
                 } catch {
@@ -200,6 +209,8 @@ $public = @(Get-ChildItem -Path (Join-Path -Path $PSScriptRoot -ChildPath 'Funct
 foreach ($file in @($private + $public)) {
     . $file.FullName
 }
+
+Register-PowerArgumentCompleter
 
 # Back-compat alias for the pre-1.1 plural name.
 Set-Alias -Name Get-PowerSchemes -Value Get-PowerScheme

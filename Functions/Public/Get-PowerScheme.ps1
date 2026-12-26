@@ -41,7 +41,11 @@ function Get-PowerScheme {
     )
 
     begin {
-        $schemes = [PsPowerCfg.PowerApi]::GetSchemes()
+        $r = [PsPowerCfg.Safe]::GetSchemes()
+        if ($r.Failed) {
+            $PSCmdlet.ThrowTerminatingError((New-NativeErrorRecord -Result $r -ErrorId 'GetPowerSchemeFailed'))
+        }
+        $schemes = $r.Value
     }
 
     process {

@@ -19,5 +19,9 @@ function Get-ActivePowerScheme {
     [OutputType([PsPowerCfg.PowerScheme])]
     param()
 
-    [PsPowerCfg.PowerApi]::GetActivePowerScheme()
+    $r = [PsPowerCfg.Safe]::GetActivePowerScheme()
+    if ($r.Failed) {
+        $PSCmdlet.ThrowTerminatingError((New-NativeErrorRecord -Result $r -ErrorId 'GetActivePowerSchemeFailed'))
+    }
+    $r.Value
 }

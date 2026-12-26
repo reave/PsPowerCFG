@@ -12,6 +12,10 @@ function Get-PowerSetting {
         -Scheme, -Subgroup and -Setting take a GUID or a powercfg alias
         (SCHEME_CURRENT, SUB_SLEEP, STANDBYIDLE, ...). -Scheme also takes a scheme
         name. Hidden settings are skipped unless -IncludeHidden (like /qh).
+
+        For an overlay scheme (OVERLAY_SCHEME_MAX, ...) only the settings that the overlay
+        sets are returned, and a value it does not set is $null. This runs powercfg.exe,
+        because the API returns defaults without saying so.
     .EXAMPLE
         Get-PowerSetting -Subgroup SUB_SLEEP
 
@@ -68,7 +72,13 @@ function Get-PowerSetting {
         }
 
         if ($null -ne $setGuid -and $null -eq $subGuid) {
-            $subGuid = [PsPowerCfg.PowerApi]::FindSubgroup($schemeGuid, [guid]$setGuid)
+            $r = [PsPowerCfg.Safe]::FindSubgroup($schemeGuid, $setGuid)
+            if ($r.Failed) {
+                $record = New-NativeErrorRecord -Result $r -ErrorId 'PowerSettingNotFound' -TargetObject $Setting
+                $PSCmdlet.WriteError($record)
+                return
+            }
+            $subGuid = $r.Value
             if ($null -eq $subGuid) {
                 $exception = [System.Management.Automation.ItemNotFoundException]::new(
                     "Setting $Setting was not found in scheme $schemeGuid.")
@@ -81,13 +91,37 @@ function Get-PowerSetting {
             }
         }
 
-        $r = [PsPowerCfg.Safe]::GetSettings($schemeGuid, $subGuid, $setGuid, $IncludeHidden.IsPresent)
-        if ($r.Failed) {
-            $record = New-NativeErrorRecord -Result $r -ErrorId 'GetPowerSettingFailed' -TargetObject $schemeGuid
-            $PSCmdlet.WriteError($record)
-            return
+        if ([PsPowerCfg.PowerApi]::IsOverlayScheme($schemeGuid)) {
+            $overlayParams = @{
+                Cmdlet        = $PSCmdlet
+                Scheme        = $schemeGuid
+                Subgroup      = $subGuid
+                Setting       = $setGuid
+                IncludeHidden = $IncludeHidden
+            }
+            $settings = @(Get-PowerOverlaySetting @overlayParams)
+        } else {
+            $r = [PsPowerCfg.Safe]::GetSettings($schemeGuid, $subGuid, $setGuid, $IncludeHidden.IsPresent)
+            if ($r.Failed) {
+                $errorId = 'GetPowerSettingFailed'
+                $record = New-NativeErrorRecord -Result $r -ErrorId $errorId -TargetObject $schemeGuid
+                $PSCmdlet.WriteError($record)
+                return
+            }
+            foreach ($failure in $r.Value.Failures) {
+                $failed = if ($null -ne $failure.Setting) { $failure.Setting } else { $failure.Subgroup }
+                $failureParams = @{
+                    Exception    = $failure.Error
+                    ErrorId      = 'GetPowerSettingFailed'
+                    TargetObject = $failed
+                }
+                $record = New-NativeErrorRecord @failureParams
+                $record.ErrorDetails = [System.Management.Automation.ErrorDetails]::new(
+                    "Could not read $failed in subgroup $($failure.Subgroup): $($failure.Error.Message)")
+                $PSCmdlet.WriteError($record)
+            }
+            $settings = $r.Value.Settings
         }
-        $settings = $r.Value
 
         if (-not $Name) {
             $settings

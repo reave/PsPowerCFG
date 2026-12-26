@@ -4,8 +4,8 @@
 #   pwsh.exe -NoProfile -Command "Invoke-Pester -Path .\Tests -Output Detailed"
 
 # Write-Host prints the timing lines in Pester's output, where Write-Information
-# would be hidden. $isAdmin, $runMutating, $hasAnalyzer and $queries are used by -Skip and
-# -ForEach during discovery, which the analyzer cannot see.
+# would be hidden. $isAdmin, $runMutating, $isDisposable, $hasAnalyzer and $queries are used by -Skip
+# and -ForEach during discovery, which the analyzer cannot see.
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '')]
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseDeclaredVarsMoreThanAssignments', '')]
 param()
@@ -17,6 +17,9 @@ BeforeDiscovery {
     $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     # Tests that create/activate/delete schemes only run when opted in.
     $runMutating = $env:PSPOWERCFG_MUTATING -eq '1'
+    # Tests that leave something behind that Windows has no way to remove (values in PPM
+    # profiles and overlay schemes). Only for a machine that is thrown away afterwards.
+    $isDisposable = $isAdmin -and $env:PSPOWERCFG_DISPOSABLE -eq '1'
     # The style test needs PSScriptAnalyzer, which is optional.
     $hasAnalyzer = [bool](Get-Module -ListAvailable -Name PSScriptAnalyzer)
 }
@@ -56,6 +59,9 @@ Describe 'Module' {
             'Export-SystemPowerReport', 'Export-SystemSleepDiagnostics', 'Export-SrumDb',
             'Get-PowerSetting', 'Set-PowerSetting', 'Set-PowerTimeout', 'Remove-PowerSetting',
             'Set-PowerSettingAttribute',
+            'Reset-PowerSetting', 'Compare-PowerScheme', 'Export-PowerBaseline', 'Import-PowerBaseline',
+            'Get-PowerProfile', 'Get-PowerProfileSetting', 'Set-PowerProfileSetting',
+            'Export-EnergyTrace', 'Use-PowerRequest',
             'Get-PowerAlias', 'Get-PowerSecurityDescriptor', 'Set-PowerSecurityDescriptor',
             'Get-PowerCapability', 'Get-PowerDevice', 'Enable-PowerDeviceWake', 'Disable-PowerDeviceWake',
             'Get-PowerLastWake', 'Get-PowerHibernate', 'Set-PowerHibernate', 'Get-PowerBatteryState',
@@ -231,6 +237,21 @@ Describe 'Scheme management' -Tag 'Mutating' -Skip:(-not $runMutating) {
         $script:created.Add($s.Guid)
         $s.Name | Should -Be 'PsPowerCFG imported'
         (Get-PowerScheme).Guid | Should -Contain $s.Guid
+    }
+
+    It 'Import-PowerScheme -OriginalGuid brings a deleted scheme back under its own GUID' -Skip:(-not $isAdmin) {
+        $c = Copy-PowerScheme -Guid $script:source.Guid -NewName 'PsPowerCFG original guid'
+        $file = Join-Path -Path $script:tmp -ChildPath "backup-$($c.Guid).pow"
+        $null = Export-PowerScheme -Guid $c.Guid -Path $file
+        Remove-PowerScheme -Guid $c.Guid -Confirm:$false
+        (Get-Item -LiteralPath $file | Import-PowerScheme -OriginalGuid).Guid | Should -Be $c.Guid
+        (powercfg.exe /list | Out-String) | Should -Match $c.Guid
+        Remove-PowerScheme -Guid $c.Guid -Confirm:$false
+
+        $noGuid = Join-Path -Path $script:tmp -ChildPath 'noguid.pow'
+        [IO.File]::Copy($file, $noGuid)
+        { Import-PowerScheme -Path $noGuid -OriginalGuid -ErrorAction Stop } |
+            Should -Throw -ErrorId 'NoGuidInFileName,Import-PowerScheme'
     }
 
     It 'Remove-PowerScheme deletes from the pipeline' {
@@ -467,6 +488,54 @@ Describe 'Setting changes' -Tag 'Mutating' -Skip:(-not $runMutating) {
         Set-ActivePowerScheme -Guid $script:originalActive
     }
 
+    It 'Reset-PowerSetting puts the default values back' {
+        $before = Get-PowerSetting -Scheme $script:copy.Guid -Setting STANDBYIDLE
+        $before.AcDefaultValue | Should -Not -BeNullOrEmpty
+        Set-PowerSetting -Scheme $script:copy.Guid -Setting STANDBYIDLE -AcValue 4321 -DcValue 4322
+        Reset-PowerSetting -Scheme $script:copy.Guid -Setting STANDBYIDLE -WhatIf
+        (Get-PowerSetting -Scheme $script:copy.Guid -Setting STANDBYIDLE).AcValue | Should -Be 4321
+        $r = Reset-PowerSetting -Scheme $script:copy.Guid -Setting STANDBYIDLE -PassThru
+        $r.AcValue | Should -Be $before.AcDefaultValue
+        $r.DcValue | Should -Be $before.DcDefaultValue
+        $q = powercfg.exe /q $script:copy.Guid SUB_SLEEP STANDBYIDLE | Out-String
+        $q | Should -Match ('0x{0:x8}' -f $before.AcDefaultValue)
+    }
+
+    It 'finds and corrects drift from a baseline file' {
+        $file = Join-Path -Path $TestDrive -ChildPath 'baseline.json'
+        (Export-PowerBaseline -Scheme $script:copy.Guid -Path $file).FullName | Should -Be $file
+        [IO.File]::ReadAllBytes($file)[0] | Should -Be ([byte][char]'{')
+        Compare-PowerScheme -BaselinePath $file -DifferenceScheme $script:copy.Guid | Should -BeNullOrEmpty
+
+        $old = Get-PowerSetting -Scheme $script:copy.Guid -Setting VIDEOIDLE
+        Set-PowerSetting -Scheme $script:copy.Guid -Setting VIDEOIDLE -AcValue 77
+        $d = @(Compare-PowerScheme -BaselinePath $file -DifferenceScheme $script:copy.Guid)
+        $d.Count | Should -Be 1
+        $d[0].Status | Should -Be 'Different'
+        $d[0].Alias | Should -Be 'VIDEOIDLE'
+        $d[0].ReferenceAcValue | Should -Be $old.AcValue
+        $d[0].DifferenceAcValue | Should -Be 77
+
+        Import-PowerBaseline -Path $file -Scheme $script:copy.Guid -WhatIf
+        (Get-PowerSetting -Scheme $script:copy.Guid -Setting VIDEOIDLE).AcValue | Should -Be 77
+        $changed = @(Import-PowerBaseline -Path $file -Scheme $script:copy.Guid -PassThru)
+        $changed.Count | Should -Be 1
+        Compare-PowerScheme -BaselinePath $file -DifferenceScheme $script:copy.Guid | Should -BeNullOrEmpty
+    }
+
+    It 'Import-PowerBaseline skips a setting that this computer does not have, with a warning' {
+        $file = Join-Path -Path $TestDrive -ChildPath 'foreign.json'
+        $foreign = [guid]::NewGuid()
+        $setting = '{"SubgroupGuid":"238c9fa8-0aad-41ed-83f4-97be242c8f20","Guid":"' + $foreign +
+            '","Name":"Foreign","Alias":null,"AcValue":1,"DcValue":2}'
+        [IO.File]::WriteAllText($file, '{"FormatVersion":1,"Settings":[' + $setting + ']}')
+        $params = @{ Path = $file; Scheme = $script:copy.Guid }
+        Import-PowerBaseline @params -WarningVariable warned -WarningAction SilentlyContinue
+        "$warned" | Should -BeLike '1 setting(s)*skipped*'
+        $d = Compare-PowerScheme -BaselinePath $file -DifferenceScheme $script:copy.Guid
+        ($d | Where-Object -FilterScript { $_.Guid -eq $foreign }).Status | Should -Be 'MissingInDifference'
+    }
+
     It 'Set-PowerSettingAttribute toggles ATTRIBUTE_HIDE and restores it' -Skip:(-not $isAdmin) {
         $target = Get-PowerSetting -Setting PERFBOOSTMODE -IncludeHidden
         $was = $target.IsHidden
@@ -515,15 +584,213 @@ Describe 'Error reporting' {
         Get-PowerSetting -Scheme ([guid]::NewGuid().ToString()) -ErrorVariable err -ErrorAction SilentlyContinue
         $err.Count | Should -Be 1
     }
+    It 'functions reach powrprof.dll only through PsPowerCfg.Safe' {
+        # These PowerApi methods do not call Windows, so they have no native failure to report.
+        $allowed = 'GetAliases', 'GetAliasName', 'ValidateSddl', 'IsOverlayScheme', 'WithValues'
+        $folder = Join-Path -Path $PSScriptRoot -ChildPath '..\Functions'
+        $calls = Get-ChildItem -Path $folder -Recurse -Filter *.ps1 |
+            Select-String -Pattern 'PowerApi\]::(\w+)' -AllMatches
+        $bad = foreach ($c in $calls) {
+            foreach ($m in $c.Matches) {
+                if ($allowed -notcontains $m.Groups[1].Value) { "$($c.Filename):$($c.LineNumber) $($m.Value)" }
+            }
+        }
+        $bad | Should -BeNullOrEmpty
+    }
+    It 'Set-PowerTimeout names its own parameters when no value is given' {
+        { Set-PowerTimeout -Type Standby } | Should -Throw -ExpectedMessage '*-AcMinutes*-DcMinutes*'
+    }
+    It 'undoes the earlier steps of a change that fails halfway' {
+        $log = [System.Collections.Generic.List[string]]::new()
+        $steps = [Action[]]@({ $log.Add('write AC') }, { $log.Add('write DC'); throw 'denied' })
+        $undo = [Action[]]@({ $log.Add('undo AC') }, { $log.Add('undo DC') })
+        $r = [PsPowerCfg.Safe]::RunWithRollback($steps, $undo)
+        $log -join ', ' | Should -Be 'write AC, write DC, undo AC'
+        $r.Failed | Should -BeTrue
+        $r.Error.Message | Should -BeLike '*denied*were undone*'
+    }
+    It 'says so when the undo fails too' {
+        $steps = [Action[]]@({}, { throw 'denied' })
+        $undo = [Action[]]@({ throw 'locked' }, {})
+        $r = [PsPowerCfg.Safe]::RunWithRollback($steps, $undo)
+        $r.Error.Message | Should -BeLike '*denied*still in place*locked*'
+    }
+    It 'returns the readable settings and one error for each unreadable one' -Skip:(-not $isDisposable) {
+        # A setting that is registered without any value.
+        $broken = [guid]::NewGuid()
+        $sleep = '238c9fa8-0aad-41ed-83f4-97be242c8f20'
+        $key = "SYSTEM\CurrentControlSet\Control\Power\PowerSettings\$sleep\$broken"
+        [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($key).Dispose()
+        try {
+            $quiet = @{ ErrorVariable = 'err'; ErrorAction = 'SilentlyContinue' }
+            $settings = @(Get-PowerSetting -Subgroup SUB_SLEEP -IncludeHidden @quiet)
+        } finally {
+            [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKeyTree($key)
+        }
+        $settings.Alias | Should -Contain 'STANDBYIDLE'
+        $settings.Alias | Should -Contain 'HIBERNATEIDLE'
+        $err.Count | Should -Be 1
+        $err[0].TargetObject | Should -Be $broken
+    }
+}
+
+Describe 'Power baseline files' {
+    It 'rejects <Case> with InvalidPowerBaseline' -ForEach @(
+        @{ Case = 'text that is not JSON'; Text = 'hello' }
+        @{ Case = 'other JSON'; Text = '{"a":1}' }
+        @{ Case = 'a newer format'; Text = '{"FormatVersion":2,"Settings":[]}' }
+        @{ Case = 'a value that is not a number'; Text = '{"FormatVersion":1,"Settings":[{"SubgroupGuid":' +
+                '"238c9fa8-0aad-41ed-83f4-97be242c8f20","Guid":"29f6c1db-86da-48c5-9fdb-f2b67b1f44da",' +
+                '"Name":"n","Alias":"a","AcValue":"x","DcValue":1}]}'
+        }
+    ) {
+        $file = Join-Path -Path $TestDrive -ChildPath 'bad.json'
+        [IO.File]::WriteAllText($file, $Text)
+        { Compare-PowerScheme -BaselinePath $file } |
+            Should -Throw -ErrorId 'InvalidPowerBaseline,Compare-PowerScheme'
+        { Import-PowerBaseline -Path $file } |
+            Should -Throw -ErrorId 'InvalidPowerBaseline,Import-PowerBaseline'
+    }
+    It 'reports a missing file' {
+        { Compare-PowerScheme -BaselinePath (Join-Path -Path $TestDrive -ChildPath 'none.json') } |
+            Should -Throw -ErrorId 'PowerBaselineNotFound,Compare-PowerScheme'
+    }
+}
+
+Describe 'PPM profiles' {
+    BeforeAll {
+        $script:cliProfiles = @(powercfg.exe /listprofiles |
+                Select-String -Pattern "^\S.*?($script:guidPattern)" |
+                ForEach-Object -Process { [guid]$_.Matches[0].Groups[1].Value })
+    }
+    It 'Get-PowerProfile lists the profiles of powercfg /listprofiles' {
+        $ours = @(Get-PowerProfile)
+        $ours.Count | Should -BeGreaterThan 0
+        ($ours.Guid | Sort-Object) -join ',' | Should -Be (($script:cliProfiles | Sort-Object) -join ',')
+        $ours.Name | Should -Not -Contain ''
+        (Get-PowerProfile -Name PROFILE_ECO).Alias | Should -Be 'PROFILE_ECO'
+    }
+    It 'Get-PowerProfileSetting returns the values that powercfg /queryprofile prints' {
+        $compared = 0
+        foreach ($p in Get-PowerProfile) {
+            $text = powercfg.exe /queryprofile SCHEME_CURRENT $p.Guid
+            $hex = @($text | Select-String -Pattern '^ {4}\S.*0x([0-9a-f]{8})\s*$' |
+                    ForEach-Object -Process { [Convert]::ToUInt32($_.Matches[0].Groups[1].Value, 16) })
+            $ours = @($p | Get-PowerProfileSetting | ForEach-Object -Process { $_.AcValue; $_.DcValue } |
+                    Where-Object -FilterScript { $null -ne $_ })
+            $ours -join ',' | Should -Be ($hex -join ',') -Because $p.Name
+            $compared += $ours.Count
+        }
+        $compared | Should -BeGreaterThan 0
+    }
+    It 'reports a scheme that does not exist, and a profile name that is not known' {
+        $unknown = [guid]::NewGuid()
+        { Get-PowerProfileSetting -PpmProfile PROFILE_ECO -Scheme $unknown -ErrorAction Stop } |
+            Should -Throw -ErrorId 'PowerSchemeNotFound,Get-PowerProfileSetting'
+        { Get-PowerProfileSetting -PpmProfile nonsense } |
+            Should -Throw -ErrorId 'UnknownProfile,Get-PowerProfileSetting'
+    }
+    It 'Set-PowerProfileSetting refuses what powercfg accepts but Windows does not support' {
+        $eco = @{ PpmProfile = 'PROFILE_ECO'; ErrorAction = 'Stop' }
+        { Set-PowerProfileSetting @eco -Setting PERFEPP -AcValue 999 } |
+            Should -Throw -ErrorId 'PowerSettingValueOutOfRange,Set-PowerProfileSetting'
+        { Set-PowerProfileSetting @eco -Setting STANDBYIDLE -AcValue 1 } |
+            Should -Throw -ErrorId 'ProfileSettingNotSupported,Set-PowerProfileSetting'
+        { Set-PowerProfileSetting @eco -Setting PERFEPP } |
+            Should -Throw -ErrorId 'NoValueSpecified,Set-PowerProfileSetting'
+    }
+    It 'Set-PowerProfileSetting writes a value (verified with powercfg)' -Skip:(-not $isDisposable) {
+        $where = @{ PpmProfile = 'PROFILE_ECO'; Setting = 'PERFEPP' }
+        $before = Get-PowerProfileSetting @where
+        Set-PowerProfileSetting @where -DcValue 91 -WhatIf
+        (Get-PowerProfileSetting @where).DcValue | Should -Be $before.DcValue
+        $r = Set-PowerProfileSetting @where -DcValue 91 -PassThru
+        $r.DcValue | Should -Be 91
+        $r.AcValue | Should -Be $before.AcValue
+        (powercfg.exe /queryprofile SCHEME_CURRENT PROFILE_ECO PERFEPP | Out-String) | Should -Match '0x0000005b'
+    }
+}
+
+Describe 'Overlay schemes' {
+    It 'Get-PowerSetting returns the values that powercfg /qh prints for <_>' -ForEach @(
+        'OVERLAY_SCHEME_MAX', 'OVERLAY_SCHEME_HIGH', 'OVERLAY_SCHEME_MIN') {
+        $hex = @(powercfg.exe /qh $_ | Select-String -Pattern '^ {4}\S.*0x([0-9a-f]{8})\s*$' |
+                ForEach-Object -Process { [Convert]::ToUInt32($_.Matches[0].Groups[1].Value, 16) })
+        $ours = @(Get-PowerSetting -Scheme $_ -IncludeHidden |
+                ForEach-Object -Process { $_.AcValue; $_.DcValue } |
+                Where-Object -FilterScript { $null -ne $_ })
+        $ours -join ',' | Should -Be ($hex -join ',')
+    }
+    It 'Set-PowerSetting refuses a setting that overlays do not support' {
+        { Set-PowerSetting -Scheme OVERLAY_SCHEME_MAX -Setting STANDBYIDLE -AcValue 1 -ErrorAction Stop } |
+            Should -Throw -ErrorId 'OverlaySettingNotSupported,Set-PowerSetting'
+    }
+    It 'Reset-PowerSetting says that an overlay has no defaults' {
+        { Reset-PowerSetting -Scheme OVERLAY_SCHEME_MAX -Setting PERFEPP -ErrorAction Stop } |
+            Should -Throw -ErrorId 'NoDefaultValue,Reset-PowerSetting'
+    }
+    It 'Set-PowerSetting writes a processor setting (verified with powercfg)' -Skip:(-not $isDisposable) {
+        $params = @{ Scheme = 'OVERLAY_SCHEME_MAX'; Setting = 'PERFEPP' }
+        (Set-PowerSetting @params -AcValue 13 -PassThru).AcValue | Should -Be 13
+        (powercfg.exe /qh OVERLAY_SCHEME_MAX SUB_PROCESSOR PERFEPP | Out-String) | Should -Match '0x0000000d'
+    }
+}
+
+Describe 'Use-PowerRequest' {
+    It 'returns the output of the script block and passes its error on' {
+        Use-PowerRequest -ScriptBlock { 1 + 1 } | Should -Be 2
+        { Use-PowerRequest -ScriptBlock { throw 'inner' } } | Should -Throw -ExpectedMessage 'inner'
+    }
+    It 'holds the requests only while the script block runs' -Skip:(-not $isAdmin) {
+        $reason = 'PsPowerCFG test ' + [guid]::NewGuid().ToString('N')
+        $during = Use-PowerRequest -Type System, Display -Reason $reason -ScriptBlock {
+            powercfg.exe /requests | Out-String
+        }
+        [regex]::Matches($during, $reason).Count | Should -Be 2
+        (powercfg.exe /requests | Out-String) | Should -Not -Match $reason
+        try { Use-PowerRequest -Reason $reason -ScriptBlock { throw 'inner' } } catch { $null = $_ }
+        (powercfg.exe /requests | Out-String) | Should -Not -Match $reason
+    }
+}
+
+Describe 'Tab completion' {
+    BeforeAll {
+        $script:complete = {
+            param([string]$Line)
+            (TabExpansion2 -inputScript $Line -cursorColumn $Line.Length).CompletionMatches.CompletionText
+        }
+    }
+    It 'completes <Line> to <Expected>' -ForEach @(
+        @{ Line = 'Set-PowerSetting -Setting standbyi'; Expected = 'STANDBYIDLE' }
+        @{ Line = 'Get-PowerSetting -Subgroup SUB_SL'; Expected = 'SUB_SLEEP' }
+        @{ Line = 'Reset-PowerSetting -Scheme SCHEME_BAL'; Expected = 'SCHEME_BALANCED' }
+        @{ Line = 'Get-PowerProfileSetting -PpmProfile PROFILE_LOW'; Expected = 'PROFILE_LOWLATENCY' }
+        @{ Line = 'Compare-PowerScheme -DifferenceScheme SCHEME_CUR'; Expected = 'SCHEME_CURRENT' }
+    ) {
+        & $script:complete $Line | Should -Contain $Expected
+    }
+    It 'offers only the settings of -Subgroup' {
+        $found = & $script:complete 'Get-PowerSetting -Subgroup SUB_SLEEP -Setting '
+        $found | Should -Contain 'STANDBYIDLE'
+        $found | Should -Not -Contain 'VIDEOIDLE'
+    }
+    It 'offers installed scheme names, quoted when they need it' {
+        foreach ($s in Get-PowerScheme) {
+            $expected = $s.Name
+            if ($expected -notmatch '^\w+$') { $expected = "'" + $expected.Replace("'", "''") + "'" }
+            & $script:complete 'Set-ActivePowerScheme -Name ' | Should -Contain $expected
+            & $script:complete "Get-PowerSetting -Scheme '$($s.Name.Substring(0, 3))" | Should -Contain $expected
+        }
+    }
 }
 
 Describe 'Get-PowerCapability' {
     BeforeAll {
         $script:caps = Get-PowerCapability
         $script:cliA = (powercfg.exe /availablesleepstates | Out-String)
-        # The available block runs from the first line up to the
-        # "not available" header. English output only.
-        $script:english = $script:cliA -match 'sleep states are available'
+        # The available block runs from the first line up to the "not available" header, which
+        # is the first line when nothing is available. English output only.
+        $script:english = $script:cliA -match 'sleep states are (not )?available'
         if ($script:english) {
             $script:available = ($script:cliA -split 'sleep states are not available')[0]
         }
@@ -915,6 +1182,42 @@ Describe 'Report functions' {
             $f.Exists | Should -BeTrue
         }
 
+        It 'Export-EnergyTrace writes the trace under the name it was given and leaves nothing else' {
+            $folder = Join-Path -Path $script:tmp -ChildPath 'trace'
+            $f = Export-EnergyTrace -Duration 1 -OutFile (Join-Path -Path $folder -ChildPath 'idle.etl')
+            $f.Length | Should -BeGreaterThan 1000
+            (Get-ChildItem -LiteralPath $folder).Name | Should -Be 'idle.etl'
+        }
+        It 'stopping the pipeline stops powercfg.exe' {
+            $manifest = Join-Path -Path $PSScriptRoot -ChildPath '..\PsPowerCFG.psd1'
+            $out = Join-Path -Path $script:tmp -ChildPath 'stopped.html'
+            $ps = [PowerShell]::Create()
+            try {
+                $null = $ps.AddScript({
+                        param($Manifest, $Out)
+                        Import-Module -Name $Manifest
+                        Export-EnergyReport -Duration 60 -OutFile $Out
+                    }).AddArgument($manifest).AddArgument($out)
+                $null = $ps.BeginInvoke()
+                $watch = [Diagnostics.Stopwatch]::StartNew()
+                while (-not (Get-Process -Name powercfg -ErrorAction SilentlyContinue)) {
+                    if ($watch.Elapsed.TotalSeconds -gt 30) {
+                        throw "powercfg did not start: $($ps.Streams.Error)"
+                    }
+                    Start-Sleep -Milliseconds 100
+                }
+                Start-Sleep -Seconds 2
+                $watch.Restart()
+                $ps.Stop()
+                $watch.Elapsed.TotalSeconds | Should -BeLessThan 10
+            } finally {
+                $ps.Dispose()
+            }
+            Get-Process -Name powercfg -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+            # The next trace must work, so nothing of the stopped one is left running.
+            $next = Join-Path -Path $script:tmp -ChildPath 'next.html'
+            (Export-EnergyReport -Duration 1 -OutFile $next).Length | Should -BeGreaterThan 0
+        }
         It 'Export-PowerProvisioningXml writes XML with the given name' {
             $path = Join-Path -Path $script:out -ChildPath 'pxml'
             $f = Export-PowerProvisioningXml -OutFile $path -Name 'PsPowerCFG.Test' -Version '1.2'
@@ -1049,6 +1352,27 @@ try {
             [IO.File]::Delete($file)
         }
         $output.Trim() | Should -Be 'CLEAN'
+    }
+
+    It 'an elevated import does not compile in %TEMP%' -Skip:(-not $isAdmin) {
+        # A changed copy of the module, so the import has to compile. %TEMP% does not exist, so
+        # it fails if the compiler uses it. Only 5.1 runs a separate compiler that does.
+        $copy = Join-Path -Path $TestDrive -ChildPath 'PsPowerCFG'
+        $root = [IO.Path]::GetFullPath((Join-Path -Path $PSScriptRoot -ChildPath '..'))
+        $null = New-Item -Path $copy -ItemType Directory
+        $items = 'Functions', 'Native', 'PsPowerCFG.psd1', 'PsPowerCFG.psm1', 'PsPowerCFG.format.ps1xml'
+        foreach ($item in $items) {
+            Copy-Item -Path (Join-Path -Path $root -ChildPath $item) -Destination $copy -Recurse
+        }
+        $source = [IO.Path]::Combine($copy, 'Native', 'PsPowerCfg.Native.cs')
+        [IO.File]::AppendAllText($source, "// $([guid]::NewGuid())")
+        $command = "`$env:TEMP = `$env:TMP = 'C:\does\not\exist'; " +
+            "Import-Module '$copy\PsPowerCFG.psd1'; " +
+            "'LOCATION=' + [PsPowerCfg.PowerApi].Assembly.Location; `$env:TEMP"
+        $exe = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        $output = (& $exe -NoProfile -ExecutionPolicy Bypass -Command $command 2>&1 | Out-String) -replace '\s'
+        $output | Should -Match '^LOCATION=(.+\.dll)C:\\does\\not\\exist$'
+        [IO.File]::Delete($Matches[1])
     }
 
     Context 'elevated cache folder' -Skip:(-not $isAdmin) {
