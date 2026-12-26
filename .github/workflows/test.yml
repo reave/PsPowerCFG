@@ -56,6 +56,22 @@ jobs:
           if ('${{ matrix.os }}' -eq 'windows-latest') { $config.Filter.ExcludeTag = 'Client', 'Style' }
           Invoke-Pester -Configuration $config
 
+      # What a contributor runs by default. Catches a test that relies on an opt-in one.
+      - name: Run Pester elevated without the opt-in tests
+        if: matrix.shell == 'powershell' && matrix.os == 'windows-11-arm'
+        env:
+          PSPOWERCFG_MUTATING: ''
+          PSPOWERCFG_DISPOSABLE: ''
+        run: |
+          Import-Module -Name Pester -MinimumVersion 5.0
+          $config = New-PesterConfiguration
+          $config.Run.Path = '.\Tests'
+          $config.Run.Exit = $true
+          $config.Filter.ExcludeTag = 'Style'
+          $config.Output.Verbosity = 'Detailed'
+          $config.Output.CIFormat = 'GithubActions'
+          Invoke-Pester -Configuration $config
+
   unelevated:
     name: Pester (powershell, not elevated)
     runs-on: windows-11-arm

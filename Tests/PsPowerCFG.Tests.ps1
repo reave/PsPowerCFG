@@ -1247,14 +1247,14 @@ Describe 'Report functions' {
         }
 
         It 'Export-EnergyTrace writes the trace under the name it was given and leaves nothing else' {
-            $folder = Join-Path -Path $script:tmp -ChildPath 'trace'
+            $folder = Join-Path -Path $script:out -ChildPath 'trace'
             $f = Export-EnergyTrace -Duration 1 -OutFile (Join-Path -Path $folder -ChildPath 'idle.etl')
             $f.Length | Should -BeGreaterThan 1000
             (Get-ChildItem -LiteralPath $folder).Name | Should -Be 'idle.etl'
         }
         It 'stopping the pipeline stops powercfg.exe' {
             $manifest = Join-Path -Path $PSScriptRoot -ChildPath '..\PsPowerCFG.psd1'
-            $out = Join-Path -Path $script:tmp -ChildPath 'stopped.html'
+            $out = Join-Path -Path $script:out -ChildPath 'stopped.html'
             $ps = [PowerShell]::Create()
             try {
                 $null = $ps.AddScript({
@@ -1279,7 +1279,7 @@ Describe 'Report functions' {
             }
             Get-Process -Name powercfg -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
             # The next trace must work, so nothing of the stopped one is left running.
-            $next = Join-Path -Path $script:tmp -ChildPath 'next.html'
+            $next = Join-Path -Path $script:out -ChildPath 'next.html'
             (Export-EnergyReport -Duration 1 -OutFile $next).Length | Should -BeGreaterThan 0
         }
         It 'Export-PowerProvisioningXml writes XML with the given name' {
