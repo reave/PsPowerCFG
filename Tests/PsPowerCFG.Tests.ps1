@@ -926,3 +926,122 @@ Describe 'Report functions' {
         }
     }
 }
+
+# These replace powercfg.exe and the elevation check with mocks, so they run in any session.
+Describe 'Output files' {
+    BeforeAll {
+        $tmpName = 'PsPowerCFG-output-' + [guid]::NewGuid().ToString('N')
+        $script:files = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath $tmpName
+        [void][IO.Directory]::CreateDirectory($script:files)
+        Mock -CommandName Assert-IsAdmin -ModuleName PsPowerCFG
+    }
+    AfterAll {
+        Remove-Item -LiteralPath $script:files -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    Context 'powercfg exits 0 without writing a file' {
+        BeforeAll {
+            Mock -CommandName Invoke-PowerCfg -ModuleName PsPowerCFG -MockWith { 'This option is deprecated.' }
+            $script:balanced = '381b4222-f694-41f0-9685-ff5bb260df2e'
+        }
+        It '<Command> fails instead of returning the file from an earlier run' -ForEach @(
+            @{ Command = 'Export-SystemSleepDiagnostics'; File = 'a.html'; ErrorId = 'ReportNotCreated' }
+            @{ Command = 'Export-SrumDb'; File = 'a.csv'; ErrorId = 'ReportNotCreated' }
+            @{ Command = 'Export-PowerProvisioningXml'; File = 'a.xml'; ErrorId = 'ReportNotCreated' }
+            @{ Command = 'Export-PowerScheme'; File = 'a.pow'; ErrorId = 'ExportNotCreated' }
+        ) {
+            $path = Join-Path -Path $script:files -ChildPath $File
+            [IO.File]::WriteAllText($path, 'earlier run')
+            $params = @{ OutFile = $path }
+            if ($Command -eq 'Export-PowerScheme') { $params = @{ Path = $path; Guid = $script:balanced } }
+            $failure = { & $Command @params } | Should -Throw -ErrorId "$ErrorId,$Command" -PassThru
+            $failure.Exception.Message | Should -BeLike '*powercfg said: This option is deprecated.*'
+            [IO.File]::ReadAllText($path) | Should -Be 'earlier run'
+            @(Get-ChildItem -LiteralPath $script:files -Filter '*.tmp*').Count | Should -Be 0
+        }
+    }
+
+    Context 'Export-PowerScheme with several schemes' {
+        BeforeAll {
+            # Stands in for powercfg /export <file> <guid>: the file holds the GUID it was asked for.
+            Mock -CommandName Invoke-PowerCfg -ModuleName PsPowerCFG -MockWith {
+                [IO.File]::WriteAllText($ArgumentList[1], $ArgumentList[2])
+            }
+            $script:source = Get-ActivePowerScheme
+            # The copy keeps the source name, so two schemes compete for one default file name.
+            $script:pair = @($script:source)
+            if ($env:PSPOWERCFG_MUTATING -eq '1') { $script:pair += $script:source | Copy-PowerScheme }
+        }
+        AfterAll {
+            if ($script:pair.Count -gt 1) { $script:pair[1] | Remove-PowerScheme -Confirm:$false }
+        }
+        BeforeEach {
+            $script:dir = Join-Path -Path $script:files -ChildPath ([guid]::NewGuid().ToString('N'))
+            [void][IO.Directory]::CreateDirectory($script:dir)
+            Push-Location -LiteralPath $script:dir
+        }
+        AfterEach { Pop-Location }
+
+        It 'writes one file per piped scheme' {
+            $schemes = @(Get-PowerScheme)
+            if ($schemes.Count -lt 2) { Set-ItResult -Skipped -Because 'only one scheme exists'; return }
+            $out = @($schemes | Export-PowerScheme)
+            $out.Count | Should -Be $schemes.Count
+            @($out.FullName | Sort-Object -Unique).Count | Should -Be $schemes.Count
+            $written = foreach ($f in $out) { [IO.File]::ReadAllText($f.FullName) }
+            ($written | Sort-Object) -join ',' | Should -Be (($schemes.Guid.Guid | Sort-Object) -join ',')
+        }
+        It 'refuses to write a second scheme over the first when -Path is given' {
+            if ($script:pair.Count -lt 2) { Set-ItResult -Skipped -Because 'needs PSPOWERCFG_MUTATING=1'; return }
+            $quiet = @{ ErrorVariable = 'err'; ErrorAction = 'SilentlyContinue' }
+            $out = @($script:pair | Export-PowerScheme -Path 'one.pow' @quiet)
+            $out.Count | Should -Be 1
+            $err.Count | Should -Be 1
+            $err[0].FullyQualifiedErrorId | Should -BeLike 'ExportPathReused*'
+            [IO.File]::ReadAllText($out[0].FullName) | Should -Be $script:pair[0].Guid.Guid
+        }
+    }
+}
+
+Describe 'Native cache' {
+    It 'an elevated import ignores a DLL planted in the per-user cache' -Skip:(-not $isAdmin) {
+        # The planted DLL has the exact name an import looks for, and a type that says it was loaded.
+        # %LOCALAPPDATA% is writable without elevation, so an elevated session must not trust it.
+        $exe = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        $manifest = Join-Path -Path $PSScriptRoot -ChildPath '..\PsPowerCFG.psd1'
+        $script = @'
+$ErrorActionPreference = 'Stop'
+$native = [IO.Path]::Combine([IO.Path]::GetDirectoryName('MANIFEST'), 'Native', 'PsPowerCfg.Native.cs')
+$sha = [Security.Cryptography.SHA256]::Create()
+$bytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes([IO.File]::ReadAllText($native)))
+$hash = [BitConverter]::ToString($bytes, 0, 8).Replace('-', '').ToLowerInvariant()
+$edition = if ($PSVersionTable.PSEdition -eq 'Core') { 'core' } else { 'desktop' }
+$clr = [Environment]::Version
+$dir = [IO.Path]::Combine([Environment]::GetFolderPath('LocalApplicationData'), 'PsPowerCFG', 'cache')
+[void][IO.Directory]::CreateDirectory($dir)
+$dll = [IO.Path]::Combine($dir, "PsPowerCfg.Native.$hash.$edition$($clr.Major).$($clr.Minor).dll")
+$saved = "$dll.saved"
+if ([IO.File]::Exists($dll)) { [IO.File]::Move($dll, $saved) }
+$code = 'namespace PsPowerCfg { public static class PowerApi { public static string LoadedSourceHash; ' +
+    'public static string Planted = "yes"; } }'
+$child = 'Import-Module MANIFEST; $t = [PsPowerCfg.PowerApi]; ' +
+    'if ($t.GetField(''Planted'')) { ''PLANTED'' } else { ''CLEAN'' }'
+try {
+    Add-Type -TypeDefinition $code -OutputAssembly $dll -OutputType Library
+    & 'EXE' -NoProfile -Command $child 2>&1 | ForEach-Object { "$_" }
+} finally {
+    [IO.File]::Delete($dll)
+    if ([IO.File]::Exists($saved)) { [IO.File]::Move($saved, $dll) }
+}
+'@
+        $script = $script.Replace('MANIFEST', [IO.Path]::GetFullPath($manifest)).Replace('EXE', $exe)
+        $file = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath "$([guid]::NewGuid().ToString('N')).ps1"
+        [IO.File]::WriteAllText($file, $script)
+        try {
+            $output = & $exe -NoProfile -ExecutionPolicy Bypass -File $file 2>&1 | Out-String
+        } finally {
+            [IO.File]::Delete($file)
+        }
+        $output.Trim() | Should -Be 'CLEAN'
+    }
+}
