@@ -17,7 +17,7 @@ function Restore-DefaultPowerScheme {
             deleted.
         Skip the backup only with -NoBackup.
 
-        Restore a backup with Import-PowerScheme.
+        Restore a backup with Import-PowerScheme -OriginalGuid.
     .EXAMPLE
         Restore-DefaultPowerScheme -Guid 381b4222-f694-41f0-9685-ff5bb260df2e
 
@@ -27,9 +27,10 @@ function Restore-DefaultPowerScheme {
 
         Shows which custom schemes would be backed up and deleted.
     .EXAMPLE
-        Get-ChildItem -Path "$env:LOCALAPPDATA\PsPowerCFG\backup\20261122-174500\*.pow" | Import-PowerScheme
+        Get-ChildItem -Path "$env:LOCALAPPDATA\PsPowerCFG\backup\20261122-174500\*.pow" |
+            Import-PowerScheme -OriginalGuid
 
-        Brings the backed-up custom schemes back.
+        Brings the backed-up custom schemes back under the GUIDs they had.
     .OUTPUTS
         With -All, System.IO.FileInfo for each backup file written.
     #>
@@ -79,7 +80,12 @@ function Restore-DefaultPowerScheme {
         # before prompting rather than after.
         if (-not $NoBackup) { Assert-IsAdmin -Cmdlet $PSCmdlet }
 
-        $custom = @(foreach ($s in [PsPowerCfg.PowerApi]::GetSchemes()) {
+        # Without the list there is nothing to back up from, so stop before the reset.
+        $r = [PsPowerCfg.Safe]::GetSchemes()
+        if ($r.Failed) {
+            $PSCmdlet.ThrowTerminatingError((New-NativeErrorRecord -Result $r -ErrorId 'GetPowerSchemeFailed'))
+        }
+        $custom = @(foreach ($s in $r.Value) {
                 if ($script:BuiltInPowerSchemes -notcontains $s.Guid) { $s }
             })
         $names = 'none'

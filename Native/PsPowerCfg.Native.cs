@@ -12,6 +12,10 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 
+// Every import is a Windows DLL. Without this the runtime looks next to this
+// assembly first, and the per-user cache folder is writable without elevation.
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
 namespace PsPowerCfg
 {
     public enum PowerDataAccessor : uint
@@ -71,8 +75,12 @@ namespace PsPowerCfg
         public string Name { get; internal set; }
         public string Alias { get; internal set; }
         public string Description { get; internal set; }
-        public uint AcValue { get; internal set; }
-        public uint DcValue { get; internal set; }
+        // Null only for an overlay scheme that does not set the value.
+        public uint? AcValue { get; internal set; }
+        public uint? DcValue { get; internal set; }
+        // What Windows or the setting's installer registered for this scheme.
+        public uint? AcDefaultValue { get; internal set; }
+        public uint? DcDefaultValue { get; internal set; }
         public string AcValueName { get; internal set; }
         public string DcValueName { get; internal set; }
         // Range settings have Minimum/Maximum/Increment/Units; index settings
@@ -89,10 +97,37 @@ namespace PsPowerCfg
         public bool AcPolicyManaged { get; internal set; }
         public bool DcPolicyManaged { get; internal set; }
 
+        internal void SetValues(uint? ac, uint? dc)
+        {
+            AcValue = ac;
+            DcValue = dc;
+            AcValueName = ValueName(ac);
+            DcValueName = ValueName(dc);
+        }
+
+        private string ValueName(uint? value)
+        {
+            return value.HasValue && value.Value < PossibleValues.Length ? PossibleValues[value.Value].Name : null;
+        }
+
         public override string ToString()
         {
             return Name;
         }
+    }
+
+    // A setting (or, with no Setting, a whole subgroup) that could not be read.
+    public sealed class PowerSettingFailure
+    {
+        public Guid Subgroup { get; internal set; }
+        public Guid? Setting { get; internal set; }
+        public Exception Error { get; internal set; }
+    }
+
+    public sealed class PowerSettingList
+    {
+        public PowerSetting[] Settings { get; internal set; }
+        public PowerSettingFailure[] Failures { get; internal set; }
     }
 
     public sealed class PowerAlias
@@ -208,6 +243,12 @@ namespace PsPowerCfg
 
         [DllImport("powrprof.dll", ExactSpelling = true)]
         internal static extern uint PowerReadDCValueIndex(IntPtr root, Guid[] scheme, Guid[] sub, Guid[] setting, out uint value);
+
+        [DllImport("powrprof.dll", ExactSpelling = true)]
+        internal static extern uint PowerReadACDefaultIndex(IntPtr root, Guid[] scheme, Guid[] sub, Guid[] setting, out uint value);
+
+        [DllImport("powrprof.dll", ExactSpelling = true)]
+        internal static extern uint PowerReadDCDefaultIndex(IntPtr root, Guid[] scheme, Guid[] sub, Guid[] setting, out uint value);
 
         [DllImport("powrprof.dll", ExactSpelling = true)]
         internal static extern uint PowerWriteACValueIndex(IntPtr root, Guid[] scheme, Guid[] sub, Guid[] setting, uint value);
@@ -577,9 +618,11 @@ namespace PsPowerCfg
 
             uint v;
             Check("PowerReadACValueIndex", NativeMethods.PowerReadACValueIndex(IntPtr.Zero, sc, sg, st, out v));
-            r.AcValue = v;
+            uint ac = v;
             Check("PowerReadDCValueIndex", NativeMethods.PowerReadDCValueIndex(IntPtr.Zero, sc, sg, st, out v));
-            r.DcValue = v;
+            uint dc = v;
+            if (NativeMethods.PowerReadACDefaultIndex(IntPtr.Zero, sc, sg, st, out v) == NativeMethods.ERROR_SUCCESS) { r.AcDefaultValue = v; }
+            if (NativeMethods.PowerReadDCDefaultIndex(IntPtr.Zero, sc, sg, st, out v) == NativeMethods.ERROR_SUCCESS) { r.DcDefaultValue = v; }
 
             r.Minimum = TryReadUInt(NativeMethods.PowerReadValueMin, sg, st);
             r.IsRange = r.Minimum.HasValue;
@@ -600,9 +643,8 @@ namespace PsPowerCfg
                     values.Add(new PowerSettingValue(i, name, TryReadIndexedString(NativeMethods.PowerReadPossibleDescription, sg, st, i)));
                 }
                 r.PossibleValues = values.ToArray();
-                if (r.AcValue < values.Count) { r.AcValueName = values[(int)r.AcValue].Name; }
-                if (r.DcValue < values.Count) { r.DcValueName = values[(int)r.DcValue].Name; }
             }
+            r.SetValues(ac, dc);
 
             r.Attributes = NativeMethods.PowerReadSettingAttributes(sg, st);
             r.AcPolicyManaged = IsPolicyManaged(setting, false);
@@ -647,24 +689,92 @@ namespace PsPowerCfg
 
         // subgroup/setting null = all. Hidden settings (ATTRIBUTE_HIDE) are
         // skipped unless includeHidden, matching powercfg /q vs /qh.
-        public static PowerSetting[] GetSettings(Guid scheme, Guid? subgroup, Guid? setting, bool includeHidden)
+        // A subgroup or setting that cannot be read goes to Failures, so one
+        // broken registration does not hide the rest.
+        public static PowerSettingList GetSettings(Guid scheme, Guid? subgroup, Guid? setting, bool includeHidden)
         {
             List<PowerSetting> result = new List<PowerSetting>();
+            List<PowerSettingFailure> failures = new List<PowerSettingFailure>();
             Guid[] subgroups = subgroup.HasValue ? new Guid[] { subgroup.Value } : EnumerateSubgroups(scheme);
             foreach (Guid sg in subgroups)
             {
-                string sgName = SubgroupName(sg);
-                Guid[] settings = setting.HasValue ? new Guid[] { setting.Value } : Enumerate(scheme, sg, PowerDataAccessor.IndividualSetting);
+                string sgName;
+                Guid[] settings;
+                try
+                {
+                    sgName = SubgroupName(sg);
+                    settings = setting.HasValue ? new Guid[] { setting.Value } : Enumerate(scheme, sg, PowerDataAccessor.IndividualSetting);
+                }
+                catch (Win32Exception e)
+                {
+                    failures.Add(new PowerSettingFailure { Subgroup = sg, Error = e });
+                    continue;
+                }
                 foreach (Guid st in settings)
                 {
                     if (!includeHidden && !setting.HasValue && (NativeMethods.PowerReadSettingAttributes(new Guid[] { sg }, new Guid[] { st }) & 1) != 0)
                     {
                         continue;
                     }
-                    result.Add(GetSetting(scheme, sg, st, sgName));
+                    try
+                    {
+                        result.Add(GetSetting(scheme, sg, st, sgName));
+                    }
+                    catch (Win32Exception e)
+                    {
+                        failures.Add(new PowerSettingFailure { Subgroup = sg, Setting = st, Error = e });
+                    }
                 }
             }
-            return result.ToArray();
+            // Every read fails when the scheme does not exist. That is one problem, not one per setting.
+            if (result.Count == 0 && failures.Count > 1 && Array.TrueForAll(GetSchemes(), delegate(PowerScheme s) { return s.Guid != scheme; }))
+            {
+                throw failures[0].Error;
+            }
+            return new PowerSettingList { Settings = result.ToArray(), Failures = failures.ToArray() };
+        }
+
+        // The same setting with other values, for overlay schemes: the
+        // powrprof read functions fall back to a default where powercfg
+        // reports that the overlay does not set the value.
+        public static PowerSetting WithValues(PowerSetting setting, uint? ac, uint? dc)
+        {
+            setting.SetValues(ac, dc);
+            return setting;
+        }
+
+        public static bool IsOverlayScheme(Guid scheme)
+        {
+            EnsureAliases();
+            string name;
+            return s_byGuid.TryGetValue(scheme, out name) && name.StartsWith("OVERLAY_SCHEME_", StringComparison.Ordinal);
+        }
+
+        // Runs the steps in order. When one fails, runs the undo of each
+        // earlier step, newest first, and throws the original error with a
+        // note that says what state was left behind.
+        public static void RunWithRollback(Action[] steps, Action[] undo)
+        {
+            for (int i = 0; i < steps.Length; i++)
+            {
+                try
+                {
+                    steps[i]();
+                }
+                catch (Exception e)
+                {
+                    if (i == 0) { throw; }
+                    string note = " Earlier changes from this call were undone.";
+                    for (int j = i - 1; j >= 0; j--)
+                    {
+                        try { undo[j](); }
+                        catch (Exception u) { note = " Earlier changes from this call are still in place, because undoing them failed: " + u.Message; }
+                    }
+                    Win32Exception w = e as Win32Exception;
+                    if (w != null) { throw new Win32Exception(w.NativeErrorCode, w.Message + note); }
+                    throw new InvalidOperationException(e.Message + note, e);
+                }
+            }
         }
 
         // Finds the subgroup that contains a setting: alias table first, then
@@ -1099,6 +1209,43 @@ aded5e82-b909-4619-9949-f5d71dac0bcb    VIDEONORMALLEVEL
             return NativeResult.RunVoid(delegate { PowerApi.RestoreDefaultSchemes(); });
         }
 
+        public static NativeResult GetSchemes()
+        {
+            return NativeResult.Run(delegate { return PowerApi.GetSchemes(); });
+        }
+
+        public static NativeResult GetActivePowerScheme()
+        {
+            return NativeResult.Run(delegate { return PowerApi.GetActivePowerScheme(); });
+        }
+
+        public static NativeResult GetActiveScheme()
+        {
+            return NativeResult.Run(delegate { return PowerApi.GetActiveScheme(); });
+        }
+
+        // Value is null when the text is neither a GUID nor an alias.
+        public static NativeResult ResolveGuid(string value)
+        {
+            return NativeResult.Run(delegate { return PowerApi.ResolveGuid(value); });
+        }
+
+        // Value is null when no subgroup has the setting.
+        public static NativeResult FindSubgroup(Guid scheme, Guid setting)
+        {
+            return NativeResult.Run(delegate { return PowerApi.FindSubgroup(scheme, setting); });
+        }
+
+        public static NativeResult RunWithRollback(Action[] steps, Action[] undo)
+        {
+            return NativeResult.RunVoid(delegate { PowerApi.RunWithRollback(steps, undo); });
+        }
+
+        public static NativeResult CreateRequest(string reason, PowerRequestType[] types)
+        {
+            return NativeResult.Run(delegate { return new PowerRequestHandle(reason, types); });
+        }
+
         // Friendly name for a confirmation prompt; null when unreadable.
         public static string ReadFriendlyName(Guid? scheme, Guid? subgroup, Guid? setting)
         {
@@ -1117,15 +1264,41 @@ aded5e82-b909-4619-9949-f5d71dac0bcb    VIDEONORMALLEVEL
         }
 
         // Writes AC and/or DC, then re-applies the scheme when it is active so
-        // the change takes effect now. Returns the setting as written.
+        // the change takes effect now. Returns the setting as written. All or
+        // nothing: a failed step puts the earlier values back.
         public static NativeResult WriteSettingValues(Guid scheme, Guid subgroup, Guid setting, bool writeAc, uint acValue, bool writeDc, uint dcValue)
         {
             return NativeResult.Run(delegate
             {
-                if (writeAc) { PowerApi.WriteAcValue(scheme, subgroup, setting, acValue); }
-                if (writeDc) { PowerApi.WriteDcValue(scheme, subgroup, setting, dcValue); }
-                if (scheme == PowerApi.GetActiveScheme()) { PowerApi.SetActiveScheme(scheme); }
-                return PowerApi.GetSetting(scheme, subgroup, setting, null);
+                uint oldAc = PowerApi.ReadAcValue(scheme, subgroup, setting);
+                uint oldDc = PowerApi.ReadDcValue(scheme, subgroup, setting);
+                List<Action> steps = new List<Action>();
+                List<Action> undo = new List<Action>();
+                if (writeAc)
+                {
+                    steps.Add(delegate { PowerApi.WriteAcValue(scheme, subgroup, setting, acValue); });
+                    undo.Add(delegate { PowerApi.WriteAcValue(scheme, subgroup, setting, oldAc); });
+                }
+                if (writeDc)
+                {
+                    steps.Add(delegate { PowerApi.WriteDcValue(scheme, subgroup, setting, dcValue); });
+                    undo.Add(delegate { PowerApi.WriteDcValue(scheme, subgroup, setting, oldDc); });
+                }
+                steps.Add(delegate { if (scheme == PowerApi.GetActiveScheme()) { PowerApi.SetActiveScheme(scheme); } });
+                undo.Add(delegate { });
+                PowerApi.RunWithRollback(steps.ToArray(), undo.ToArray());
+                // Without elevation Windows can report success for a value that it
+                // does not accept, and keep the old one. Under a policy the read
+                // returns the policy's value, so it proves nothing there.
+                PowerSetting now = PowerApi.GetSetting(scheme, subgroup, setting, null);
+                bool acLost = writeAc && !now.AcPolicyManaged && now.AcValue != acValue;
+                bool dcLost = writeDc && !now.DcPolicyManaged && now.DcValue != dcValue;
+                if (acLost || dcLost)
+                {
+                    throw new InvalidOperationException("Windows did not keep the " + (acLost ? "AC" : "DC") + " value " +
+                        (acLost ? acValue : dcValue) + " for '" + now.Name + "'. The value is now " + (acLost ? now.AcValue : now.DcValue) + ".");
+                }
+                return now;
             });
         }
 
@@ -1709,6 +1882,147 @@ aded5e82-b909-4619-9949-f5d71dac0bcb    VIDEONORMALLEVEL
                 }
             }
             return ntPath;
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // powercfg /energy records with an event tracing session that outlives
+    // the process. When powercfg.exe is killed, the session has to be
+    // stopped here, or the next /energy fails with "already in use".
+    // ---------------------------------------------------------------
+    public static class EnergyTraceSession
+    {
+        private const string SessionName = "Power Efficiency Diagnostic Logger";
+        private const uint EVENT_TRACE_CONTROL_STOP = 1;
+        private const int WNODE_FLAG_TRACED_GUID = 0x00020000;
+        private const int NameBytes = 2048;
+
+        [DllImport("advapi32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+        private static extern uint ControlTraceW(ulong session, string name, IntPtr properties, uint control);
+
+        // Stops the session and deletes its unfinished log file. Returns the
+        // Win32 error: 0, or 4201 (ERROR_WMI_INSTANCE_NOT_FOUND) when the
+        // session was not running.
+        public static uint Stop()
+        {
+            // EVENT_TRACE_PROPERTIES: a 48-byte WNODE_HEADER, 14 ULONGs, a
+            // handle, then the offsets of the log file and session names.
+            int offsets = 48 + 14 * 4 + IntPtr.Size;
+            int size = offsets + 8;
+            int total = size + 2 * NameBytes;
+            IntPtr buffer = Marshal.AllocHGlobal(total);
+            try
+            {
+                Marshal.Copy(new byte[total], 0, buffer, total);
+                Marshal.WriteInt32(buffer, 0, total);
+                Marshal.WriteInt32(buffer, 44, WNODE_FLAG_TRACED_GUID);
+                Marshal.WriteInt32(buffer, offsets, size);
+                Marshal.WriteInt32(buffer, offsets + 4, size + NameBytes);
+                uint rc = ControlTraceW(0, SessionName, buffer, EVENT_TRACE_CONTROL_STOP);
+                if (rc == 0)
+                {
+                    string file = Marshal.PtrToStringUni(new IntPtr(buffer.ToInt64() + size));
+                    try { if (!string.IsNullOrEmpty(file)) { System.IO.File.Delete(file); } }
+                    catch (System.IO.IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+                return rc;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // Power requests (PowerCreateRequest): keep the system or display on
+    // while the handle is open.
+    // ---------------------------------------------------------------
+    public enum PowerRequestType
+    {
+        Display = 0, System = 1, AwayMode = 2, Execution = 3
+    }
+
+    // The finalizer closes a handle nobody disposed. Windows ends the requests
+    // when the handle closes, and closes it when the process ends.
+    public sealed class PowerRequestHandle : System.Runtime.ConstrainedExecution.CriticalFinalizerObject, IDisposable
+    {
+        private const uint POWER_REQUEST_CONTEXT_SIMPLE_STRING = 1;
+
+        // REASON_CONTEXT. The last two members pad it to the size of the
+        // Detailed half of the union.
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ReasonContext
+        {
+            public uint Version;
+            public uint Flags;
+            public IntPtr SimpleReasonString;
+            public IntPtr Reserved1;
+            public IntPtr Reserved2;
+        }
+
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        private static extern IntPtr PowerCreateRequest(ref ReasonContext context);
+
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool PowerSetRequest(IntPtr request, PowerRequestType type);
+
+        [DllImport("kernel32.dll", ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        private IntPtr _handle;
+
+        public PowerRequestHandle(string reason, PowerRequestType[] types)
+        {
+            IntPtr text = Marshal.StringToHGlobalUni(reason);
+            try
+            {
+                ReasonContext context = new ReasonContext();
+                context.Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING;
+                context.SimpleReasonString = text;
+                IntPtr handle = PowerCreateRequest(ref context);
+                if (handle == IntPtr.Zero || handle == new IntPtr(-1))
+                {
+                    throw PowerApi.Fail("PowerCreateRequest", (uint)Marshal.GetLastWin32Error());
+                }
+                _handle = handle;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(text);
+            }
+            foreach (PowerRequestType type in types)
+            {
+                if (!PowerSetRequest(_handle, type))
+                {
+                    uint rc = (uint)Marshal.GetLastWin32Error();
+                    Dispose();
+                    throw PowerApi.Fail("PowerSetRequest(" + type + ")", rc);
+                }
+            }
+        }
+
+        ~PowerRequestHandle()
+        {
+            Close();
+        }
+
+        public void Dispose()
+        {
+            Close();
+            GC.SuppressFinalize(this);
+        }
+
+        private void Close()
+        {
+            if (_handle != IntPtr.Zero)
+            {
+                CloseHandle(_handle);
+                _handle = IntPtr.Zero;
+            }
         }
     }
 }

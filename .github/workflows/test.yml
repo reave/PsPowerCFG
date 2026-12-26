@@ -1,0 +1,118 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pester:
+    name: Pester (${{ matrix.shell }}, ${{ matrix.os }})
+    # windows-11-arm is the only hosted image with client Windows. windows-latest adds x64, but
+    # it is Server, where powercfg.exe itself fails /systempowerreport (0x2) and /srumutil
+    # (0x1f), so the tests that need those are excluded there.
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+        os: [windows-11-arm, windows-latest]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    env:
+      # The runner is a disposable VM and runs elevated, so the tests that change schemes,
+      # settings and overrides are safe here.
+      PSPOWERCFG_MUTATING: '1'
+      # Also run the tests whose changes cannot be undone.
+      PSPOWERCFG_DISPOSABLE: '1'
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install test modules
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0 -Scope CurrentUser -Force
+          if (-not (Get-Module -ListAvailable -Name Pester | Where-Object Version -ge '5.0')) {
+              Install-Module -Name Pester -MinimumVersion 5.0 -Scope CurrentUser -Force -SkipPublisherCheck
+          }
+
+      - name: Run Pester
+        run: |
+          $PSVersionTable | Out-String
+          Import-Module -Name Pester -MinimumVersion 5.0
+          $config = New-PesterConfiguration
+          $config.Run.Path = '.\Tests'
+          $config.Run.Exit = $true
+          $config.Output.Verbosity = 'Detailed'
+          $config.Output.CIFormat = 'GithubActions'
+          if ('${{ matrix.os }}' -eq 'windows-latest') { $config.Filter.ExcludeTag = 'Client', 'Style' }
+          Invoke-Pester -Configuration $config
+
+      # What a contributor runs by default. Catches a test that relies on an opt-in one.
+      - name: Run Pester elevated without the opt-in tests
+        if: matrix.shell == 'powershell' && matrix.os == 'windows-11-arm'
+        env:
+          PSPOWERCFG_MUTATING: ''
+          PSPOWERCFG_DISPOSABLE: ''
+        run: |
+          Import-Module -Name Pester -MinimumVersion 5.0
+          $config = New-PesterConfiguration
+          $config.Run.Path = '.\Tests'
+          $config.Run.Exit = $true
+          $config.Filter.ExcludeTag = 'Style'
+          $config.Output.Verbosity = 'Detailed'
+          $config.Output.CIFormat = 'GithubActions'
+          Invoke-Pester -Configuration $config
+
+  unelevated:
+    name: Pester (powershell, not elevated)
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    env:
+      PSPOWERCFG_MUTATING: '1'
+    steps:
+      - uses: actions/checkout@v5
+
+      # Hosted runners are elevated. runas /trustlevel starts a process in which the
+      # Administrators group is disabled, and returns without waiting for it.
+      - name: Run Pester without administrator rights
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module -Name Pester -MinimumVersion 5.0 -Scope AllUsers -Force -SkipPublisherCheck
+          $script = @'
+          Set-Location -Path $PSScriptRoot
+          $config = New-PesterConfiguration
+          $config.Run.Path = '.\Tests'
+          $config.Run.PassThru = $true
+          $config.Output.Verbosity = 'Detailed'
+          $config.Output.CIFormat = 'None'
+          # The elevated jobs run it already.
+          $config.Filter.ExcludeTag = 'Style'
+          $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+              ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          $result = Invoke-Pester -Configuration $config 6>&1 | Tee-Object -FilePath .\out.txt |
+              Where-Object { $_ -is [Pester.Run] }
+          "elevated=$isAdmin result=$($result.Result) failed=$($result.FailedCount)" |
+              Out-File -FilePath .\done.tmp
+          Move-Item -Path .\done.tmp -Destination .\done.txt
+          '@
+          [IO.File]::WriteAllText("$PWD\run-unelevated.ps1", $script)
+          $null = icacls.exe . /grant '*S-1-5-32-545:(OI)(CI)M'
+          $command = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PWD\run-unelevated.ps1"
+          runas.exe /trustlevel:0x20000 $command
+          for ($i = 0; $i -lt 600 -and -not (Test-Path -Path .\done.txt); $i++) { Start-Sleep -Seconds 1 }
+          Get-Content -Path .\out.txt
+          $summary = Get-Content -Path .\done.txt -Raw
+          $summary
+          if ($summary -notmatch '^elevated=False result=Passed failed=0') { exit 1 }

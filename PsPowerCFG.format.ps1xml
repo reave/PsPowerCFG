@@ -45,8 +45,8 @@
             <TableColumnItems>
               <TableColumnItem><PropertyName>Name</PropertyName></TableColumnItem>
               <TableColumnItem><PropertyName>Alias</PropertyName></TableColumnItem>
-              <TableColumnItem><ScriptBlock>if ($_.IsRange) { "$($_.AcValue) $($_.Units)".Trim() } elseif ($_.AcValueName) { "$($_.AcValue): $($_.AcValueName)" } else { $_.AcValue }</ScriptBlock></TableColumnItem>
-              <TableColumnItem><ScriptBlock>if ($_.IsRange) { "$($_.DcValue) $($_.Units)".Trim() } elseif ($_.DcValueName) { "$($_.DcValue): $($_.DcValueName)" } else { $_.DcValue }</ScriptBlock></TableColumnItem>
+              <TableColumnItem><ScriptBlock>if ($null -eq $_.AcValue) { "(not set)" } elseif ($_.IsRange) { "$($_.AcValue) $($_.Units)".Trim() } elseif ($_.AcValueName) { "$($_.AcValue): $($_.AcValueName)" } else { $_.AcValue }</ScriptBlock></TableColumnItem>
+              <TableColumnItem><ScriptBlock>if ($null -eq $_.DcValue) { "(not set)" } elseif ($_.IsRange) { "$($_.DcValue) $($_.Units)".Trim() } elseif ($_.DcValueName) { "$($_.DcValue): $($_.DcValueName)" } else { $_.DcValue }</ScriptBlock></TableColumnItem>
               <TableColumnItem><ScriptBlock>if ($_.AcPolicyManaged -or $_.DcPolicyManaged) { 'GPO' }</ScriptBlock></TableColumnItem>
             </TableColumnItems>
           </TableRowEntry>
@@ -217,6 +217,58 @@
               <TableColumnItem><PropertyName>CallerType</PropertyName></TableColumnItem>
               <TableColumnItem><PropertyName>Name</PropertyName></TableColumnItem>
               <TableColumnItem><ScriptBlock>$_.Request -join ', '</ScriptBlock></TableColumnItem>
+            </TableColumnItems>
+          </TableRowEntry>
+        </TableRowEntries>
+      </TableControl>
+    </View>
+    <View>
+      <Name>PsPowerCfg.PowerProfileSetting</Name>
+      <ViewSelectedBy>
+        <TypeName>PsPowerCfg.PowerProfileSetting</TypeName>
+      </ViewSelectedBy>
+      <TableControl>
+        <TableHeaders>
+          <TableColumnHeader><Label>Profile</Label><Width>26</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Name</Label><Width>44</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Alias</Label><Width>22</Width></TableColumnHeader>
+          <TableColumnHeader><Label>AC</Label><Width>10</Width></TableColumnHeader>
+          <TableColumnHeader><Label>DC</Label><Width>10</Width></TableColumnHeader>
+        </TableHeaders>
+        <TableRowEntries>
+          <TableRowEntry>
+            <TableColumnItems>
+              <TableColumnItem><ScriptBlock>if ($_.ProfileAlias) { $_.ProfileAlias } else { $_.ProfileGuid }</ScriptBlock></TableColumnItem>
+              <TableColumnItem><PropertyName>Name</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>Alias</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>AcValue</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>DcValue</PropertyName></TableColumnItem>
+            </TableColumnItems>
+          </TableRowEntry>
+        </TableRowEntries>
+      </TableControl>
+    </View>
+    <View>
+      <Name>PsPowerCfg.PowerSchemeDifference</Name>
+      <ViewSelectedBy>
+        <TypeName>PsPowerCfg.PowerSchemeDifference</TypeName>
+      </ViewSelectedBy>
+      <TableControl>
+        <TableHeaders>
+          <TableColumnHeader><Label>Status</Label><Width>19</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Name</Label><Width>40</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Alias</Label><Width>22</Width></TableColumnHeader>
+          <TableColumnHeader><Label>AC</Label><Width>18</Width></TableColumnHeader>
+          <TableColumnHeader><Label>DC</Label><Width>18</Width></TableColumnHeader>
+        </TableHeaders>
+        <TableRowEntries>
+          <TableRowEntry>
+            <TableColumnItems>
+              <TableColumnItem><PropertyName>Status</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>Name</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>Alias</PropertyName></TableColumnItem>
+              <TableColumnItem><ScriptBlock>'{0} -&gt; {1}' -f $_.ReferenceAcValue, $_.DifferenceAcValue</ScriptBlock></TableColumnItem>
+              <TableColumnItem><ScriptBlock>'{0} -&gt; {1}' -f $_.ReferenceDcValue, $_.DifferenceDcValue</ScriptBlock></TableColumnItem>
             </TableColumnItems>
           </TableRowEntry>
         </TableRowEntries>

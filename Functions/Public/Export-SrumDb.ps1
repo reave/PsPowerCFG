@@ -60,24 +60,7 @@ function Export-SrumDb {
         if (-not $OutFile) { $OutFile = 'srumutil' + $extension }
         $target = Resolve-OutputPath -Cmdlet $PSCmdlet -Path $OutFile -Extension $extension
 
-        $arguments = @('/srumutil', '/output', $target, "/$($Format.ToLowerInvariant())")
-        $invokeParams = @{
-            Cmdlet           = $PSCmdlet
-            ArgumentList     = $arguments
-            WorkingDirectory = [System.IO.Path]::GetDirectoryName($target)
-        }
-        $stdout = Invoke-PowerCfg @invokeParams
-
-        if (-not [System.IO.File]::Exists($target)) {
-            $detail = if ($stdout -and $stdout.Trim()) { ' powercfg said: ' + $stdout.Trim() } else { '' }
-            $exception = [System.IO.FileNotFoundException]::new(
-                "powercfg /srumutil exited 0 but did not create $target.$detail", $target)
-            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new(
-                    $exception,
-                    'ReportNotCreated',
-                    [System.Management.Automation.ErrorCategory]::InvalidResult,
-                    $target))
-        }
-        [System.IO.FileInfo]::new($target)
+        $arguments = @('/srumutil', '/output', '{output}', "/$($Format.ToLowerInvariant())")
+        Invoke-PowerCfgOutputFile -Cmdlet $PSCmdlet -ArgumentList $arguments -Target $target
     }
 }

@@ -26,6 +26,10 @@ function New-NativeErrorRecord {
         [Parameter(Mandatory = $true, ParameterSetName = 'Record')]
         [System.Management.Automation.ErrorRecord]$ErrorRecord,
 
+        # The exception itself, for failures that are part of a result.
+        [Parameter(Mandatory = $true, ParameterSetName = 'Exception')]
+        [System.Exception]$Exception,
+
         # FullyQualifiedErrorId for the new record, e.g. 'CopyPowerSchemeFailed'.
         [Parameter(Mandatory = $true)]
         [string]$ErrorId,
@@ -34,16 +38,17 @@ function New-NativeErrorRecord {
         [object]$TargetObject
     )
 
-    $exception = if ($Result) { $Result.Error } else { $ErrorRecord.Exception }
+    if ($Result) { $Exception = $Result.Error }
+    if ($ErrorRecord) { $Exception = $ErrorRecord.Exception }
     # .NET exceptions thrown from a static method call arrive wrapped.
-    while ($exception -is [System.Management.Automation.MethodInvocationException] -and
-        $exception.InnerException) {
-        $exception = $exception.InnerException
+    while ($Exception -is [System.Management.Automation.MethodInvocationException] -and
+        $Exception.InnerException) {
+        $Exception = $Exception.InnerException
     }
 
     $categoryName = 'InvalidOperation'
-    if ($exception -is [System.ComponentModel.Win32Exception]) {
-        switch ($exception.NativeErrorCode) {
+    if ($Exception -is [System.ComponentModel.Win32Exception]) {
+        switch ($Exception.NativeErrorCode) {
             2 { $categoryName = 'ObjectNotFound' }      # ERROR_FILE_NOT_FOUND
             3 { $categoryName = 'ObjectNotFound' }      # ERROR_PATH_NOT_FOUND
             5 { $categoryName = 'PermissionDenied' }    # ERROR_ACCESS_DENIED
@@ -52,5 +57,5 @@ function New-NativeErrorRecord {
         }
     }
     $category = [System.Management.Automation.ErrorCategory]$categoryName
-    [System.Management.Automation.ErrorRecord]::new($exception, $ErrorId, $category, $TargetObject)
+    [System.Management.Automation.ErrorRecord]::new($Exception, $ErrorId, $category, $TargetObject)
 }

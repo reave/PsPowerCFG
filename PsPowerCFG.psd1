@@ -1,6 +1,6 @@
 @{
     RootModule           = 'PsPowerCFG.psm1'
-    ModuleVersion        = '1.6.0'
+    ModuleVersion        = '1.7.0'
     GUID                 = '4c864518-13d1-4a7e-a7e3-7c6080b2e6e8'
     Author               = 'reave'
     Copyright            = '(c) reave. All rights reserved.'
@@ -51,6 +51,15 @@
         'Get-PowerRequestOverride'
         'Set-PowerRequestOverride'
         'Remove-PowerRequestOverride'
+        'Reset-PowerSetting'
+        'Export-PowerBaseline'
+        'Compare-PowerScheme'
+        'Import-PowerBaseline'
+        'Get-PowerProfile'
+        'Get-PowerProfileSetting'
+        'Set-PowerProfileSetting'
+        'Export-EnergyTrace'
+        'Use-PowerRequest'
     )
     CmdletsToExport      = @()
     VariablesToExport    = @()

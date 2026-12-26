@@ -7,11 +7,14 @@
         with 1 when it wrote anything. The manifest's long Description line is excluded, because a
         manifest allows only one constant string there.
 
+        The analyzer runs its rules in parallel, and rules that look up commands crash when they
+        fill its shared command cache at the same time ("The term 'Get-Command' is not
+        recognized", or a NullReferenceException in CommandInfo.get_Parameters). The child
+        process therefore runs those rules one at a time first.
+
         The analysis runs in a child process. On Windows it uses Windows PowerShell 5.1 when
-        PSScriptAnalyzer is installed there, because the analyzer is unreliable under PowerShell
-        7.7: it fails inside its own command lookup (NullReferenceException in
-        CommandInfo.get_Parameters, or "The term 'Get-Command' is not recognized") from any rule
-        that looks up commands, and the engine itself sometimes crashes. Otherwise it uses the
+        PSScriptAnalyzer is installed there, because the engine itself sometimes crashes under
+        PowerShell 7.7. Otherwise it uses the
         current edition. Either way, each file the analyzer failed on is analyzed again in a fresh
         process, up to five times. A retry repeats the same analysis, so it can't hide a finding.
         An analyzer error that survives the retries is reported.
@@ -52,6 +55,17 @@ if ($Worker) {
             ErrorVariable = 'analyzerErrors'
             ErrorAction   = 'SilentlyContinue'
         }
+        # Rules run in parallel, and the ones that look up commands crash when they fill the
+        # analyzer's shared command cache at the same time. Running them one by one first
+        # fills it safely. The full run below reports the findings.
+        $commandRules = @(
+            'PSUseCorrectCasing', 'PSAvoidUsingCmdletAliases', 'PSAvoidUsingPositionalParameters',
+            'PSUseCmdletCorrectly', 'PSShouldProcess'
+        )
+        foreach ($rule in $commandRules) {
+            $null = Invoke-ScriptAnalyzer @analyzerParams -IncludeRule $rule
+        }
+        $analyzerErrors = $null
         $findings = Invoke-ScriptAnalyzer @analyzerParams
         if ($analyzerErrors) {
             # Findings from a run with errors are incomplete; the parent retries the whole file.

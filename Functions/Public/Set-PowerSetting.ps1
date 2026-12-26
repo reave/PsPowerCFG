@@ -13,6 +13,11 @@ function Set-PowerSetting {
 
         Warns when Group Policy overrides the setting, because the written value
         will not take effect while the policy applies.
+
+        When both values are given and one write fails, the other is put back.
+
+        On an overlay scheme (OVERLAY_SCHEME_MAX, ...) this runs powercfg.exe, needs an
+        elevated session, and supports only processor and graphics settings.
     .EXAMPLE
         Set-PowerSetting -Setting LIDACTION -AcValue 0 -DcValue 1
 
@@ -70,7 +75,13 @@ function Set-PowerSetting {
         if ($Subgroup) {
             $subGuid = Resolve-PowerGuid -Cmdlet $PSCmdlet -Value $Subgroup -Kind Subgroup
         } else {
-            $subGuid = [PsPowerCfg.PowerApi]::FindSubgroup($schemeGuid, $setGuid)
+            $r = [PsPowerCfg.Safe]::FindSubgroup($schemeGuid, $setGuid)
+            if ($r.Failed) {
+                $record = New-NativeErrorRecord -Result $r -ErrorId 'PowerSettingNotFound' -TargetObject $Setting
+                $PSCmdlet.WriteError($record)
+                return
+            }
+            $subGuid = $r.Value
         }
         if ($null -eq $subGuid) {
             $exception = [System.Management.Automation.ItemNotFoundException]::new(
@@ -83,6 +94,19 @@ function Set-PowerSetting {
             return
         }
         $subGuid = [guid]$subGuid
+
+        $isOverlay = [PsPowerCfg.PowerApi]::IsOverlayScheme($schemeGuid)
+        if ($isOverlay -and $script:OverlaySubgroups -notcontains $subGuid) {
+            $exception = [System.NotSupportedException]::new(
+                'Overlay schemes support only settings in SUB_PROCESSOR and SUB_GRAPHICS.')
+            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new(
+                    $exception,
+                    'OverlaySettingNotSupported',
+                    [System.Management.Automation.ErrorCategory]::InvalidArgument,
+                    $Setting))
+            return
+        }
+        if ($isOverlay) { Assert-IsAdmin -Cmdlet $PSCmdlet }
 
         $r = [PsPowerCfg.Safe]::GetSetting($schemeGuid, $subGuid, $setGuid)
         if ($r.Failed) {
@@ -100,17 +124,7 @@ function Set-PowerSetting {
             foreach ($pair in $pairs) {
                 if (-not $pair.On) { continue }
                 $v = $pair.Value
-                $bad = $null
-                if ($current.IsRange) {
-                    $belowMin = $null -ne $current.Minimum -and $v -lt $current.Minimum
-                    $aboveMax = $null -ne $current.Maximum -and $v -gt $current.Maximum
-                    if ($belowMin -or $aboveMax) {
-                        $bad = "must be between $($current.Minimum) and $($current.Maximum) $($current.Units)"
-                    }
-                } elseif ($current.PossibleValues.Count -and $v -ge $current.PossibleValues.Count) {
-                    $choices = foreach ($pv in $current.PossibleValues) { "$($pv.Index) ($($pv.Name))" }
-                    $bad = 'must be one of: ' + ($choices -join ', ')
-                }
+                $bad = Get-PowerValueProblem -Setting $current -Value $v
                 if ($bad) {
                     $exception = [System.ArgumentOutOfRangeException]::new(
                         $pair.Label,
@@ -135,6 +149,19 @@ function Set-PowerSetting {
         if ($setDc) { $what += "DC=$DcValue" }
         $target = "$($current.Name) ($setGuid) in scheme $schemeGuid"
         if (-not $PSCmdlet.ShouldProcess($target, "Set $($what -join ', ')")) { return }
+
+        if ($isOverlay) {
+            # powercfg.exe rather than PowerWrite*ValueIndex: what else an overlay write needs
+            # is not documented, and the API accepts settings that overlays do not support.
+            foreach ($write in @($setAc, '/setacvalueindex', $AcValue), @($setDc, '/setdcvalueindex', $DcValue)) {
+                if (-not $write[0]) { continue }
+                $arguments = @($write[1], "$schemeGuid", "$subGuid", "$setGuid", "$($write[2])")
+                [void](Invoke-PowerCfg -Cmdlet $PSCmdlet -ArgumentList $arguments)
+            }
+            Update-ActivePowerScheme -Cmdlet $PSCmdlet
+            if ($PassThru) { Get-PowerSetting -Scheme $schemeGuid -Subgroup $subGuid -Setting $setGuid }
+            return
+        }
 
         $acv = if ($setAc) { [uint32]$AcValue } else { [uint32]0 }
         $dcv = if ($setDc) { [uint32]$DcValue } else { [uint32]0 }

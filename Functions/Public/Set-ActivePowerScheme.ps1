@@ -37,7 +37,12 @@ function Set-ActivePowerScheme {
 
     process {
         if ($PSCmdlet.ParameterSetName -eq 'Name') {
-            $found = @([PsPowerCfg.PowerApi]::GetSchemes() | Where-Object -FilterScript { $_.Name -eq $Name })
+            $r = [PsPowerCfg.Safe]::GetSchemes()
+            if ($r.Failed) {
+                $PSCmdlet.WriteError((New-NativeErrorRecord -Result $r -ErrorId 'GetPowerSchemeFailed'))
+                return
+            }
+            $found = @($r.Value | Where-Object -FilterScript { $_.Name -eq $Name })
             if ($found.Count -ne 1) {
                 $exception = [System.Management.Automation.ItemNotFoundException]::new(
                     "Expected exactly one power scheme named '$Name', found $($found.Count).")

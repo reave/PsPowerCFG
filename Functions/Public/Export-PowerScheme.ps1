@@ -24,36 +24,55 @@ function Export-PowerScheme {
         [Alias('ID', 'SchemeGuid')]
         [guid]$Guid,
 
-        # Destination file. Relative paths resolve against the current PowerShell
-        # location. Default: .\<scheme name>.pow
+        # Destination file, for one scheme. Relative paths resolve against the current
+        # PowerShell location. Default: .\<scheme name>.pow, or .\<scheme name>-<GUID>.pow
+        # when this call already wrote a scheme with the same name.
         [Parameter(Position = 1)]
         [string]$Path
     )
 
     begin {
         Assert-IsAdmin -Cmdlet $PSCmdlet
+        # Dictionary, not HashSet: Windows PowerShell 5.1 may not have System.Core loaded.
+        $ignoreCase = [System.StringComparer]::OrdinalIgnoreCase
+        $written = [System.Collections.Generic.Dictionary[string, guid]]::new($ignoreCase)
     }
 
     process {
-        if (-not $Path) {
-            $name = [PsPowerCfg.PowerApi]::ReadFriendlyName($Guid, $null, $null)
+        # Not assigned back to $Path: a parameter keeps its value for the next pipeline
+        # object, which would send every scheme to the first one's file.
+        $file = $Path
+        if (-not $file) {
+            $name = [PsPowerCfg.Safe]::ReadFriendlyName($Guid, $null, $null)
+            if (-not $name) { $name = "$Guid" }
             foreach ($c in [System.IO.Path]::GetInvalidFileNameChars()) { $name = $name.Replace($c, '_') }
-            $Path = "$name.pow"
+            $file = "$name.pow"
         }
-        $target = Resolve-OutputPath -Cmdlet $PSCmdlet -Path $Path
+        $target = Resolve-OutputPath -Cmdlet $PSCmdlet -Path $file
+        if ($written.ContainsKey($target)) {
+            if ($Path) {
+                $exception = [System.InvalidOperationException]::new(
+                    "$target already holds scheme $($written[$target]) from this call. " +
+                    'Omit -Path to export each scheme to its own file.')
+                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new(
+                        $exception,
+                        'ExportPathReused',
+                        [System.Management.Automation.ErrorCategory]::ResourceExists,
+                        $Guid))
+                return
+            }
+            $target = Resolve-OutputPath -Cmdlet $PSCmdlet -Path "$name-$Guid.pow"
+        }
         if (-not $PSCmdlet.ShouldProcess("$Guid -> $target", 'Export power scheme')) { return }
 
-        $stdout = Invoke-PowerCfg -Cmdlet $PSCmdlet -ArgumentList @('/export', $target, $Guid.ToString())
-        if (-not [System.IO.File]::Exists($target)) {
-            $detail = if ($stdout -and $stdout.Trim()) { ' powercfg said: ' + $stdout.Trim() } else { '' }
-            $exception = [System.IO.FileNotFoundException]::new(
-                "powercfg /export exited 0 but did not create $target.$detail", $target)
-            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new(
-                    $exception,
-                    'ExportNotCreated',
-                    [System.Management.Automation.ErrorCategory]::InvalidResult,
-                    $target))
+        $arguments = @('/export', '{output}', $Guid.ToString())
+        $exportParams = @{
+            Cmdlet       = $PSCmdlet
+            ArgumentList = $arguments
+            Target       = $target
+            ErrorId      = 'ExportNotCreated'
         }
-        [System.IO.FileInfo]::new($target)
+        Invoke-PowerCfgOutputFile @exportParams
+        $written[$target] = $Guid
     }
 }
