@@ -633,7 +633,7 @@ Describe 'Error reporting' {
         $r = [PsPowerCfg.Safe]::RunWithRollback($steps, $undo)
         $r.Error.Message | Should -BeLike '*denied*still in place*locked*'
     }
-    It 'returns the readable settings and one error for each unreadable one' -Skip:(-not ($isDisposable -and $isAdmin)) {
+    It 'returns the rest and one error for each unreadable setting' -Skip:(-not ($isDisposable -and $isAdmin)) {
         # A setting that is registered with a range but without any value.
         $broken = [guid]::NewGuid()
         $sleep = '238c9fa8-0aad-41ed-83f4-97be242c8f20'
