@@ -715,6 +715,8 @@ public static extern bool SetWaitableTimer(IntPtr h, ref long due, int period, I
             $script:timerDue = [datetime]::Now.AddHours(2)
             $zero = [IntPtr]::Zero
             [void][PsPowerCfgTest.Native]::SetWaitableTimer($script:timer, [ref]$due, 0, $zero, $zero, $true)
+            # The call succeeds without wake support, and only the last error says so.
+            $script:timerError = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
         }
         AfterAll {
             foreach ($t in 0, 1) { [void][PsPowerCfgTest.Native]::PowerClearRequest($script:request, $t) }
@@ -737,6 +739,10 @@ public static extern bool SetWaitableTimer(IntPtr h, ref long due, int period, I
             @(Get-PowerRequest -Type AwayMode | Where-Object -FilterScript $isMine).Count | Should -Be 0
         }
         It 'Get-PowerWakeTimer finds this process''s timer' {
+            $notSupported = 50
+            if ($script:timerError -eq $notSupported) {
+                Set-ItResult -Skipped -Because 'this computer has no wake timer support'; return
+            }
             $mine = @(Get-PowerWakeTimer | Where-Object -FilterScript { $_.Path -eq $script:exe })
             $unparsed = @(Get-PowerWakeTimer | Where-Object -FilterScript { -not $_.OwnerType })
             if (-not $mine.Count -and $unparsed.Count) {
