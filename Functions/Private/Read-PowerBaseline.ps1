@@ -35,6 +35,8 @@ function Read-PowerBaseline {
         # Strict mode: reading a property that the file does not have throws.
         if ($data.FormatVersion -ne 1) {
             $problem = "FormatVersion is $($data.FormatVersion), and this module reads version 1."
+        } elseif (-not $data.Settings) {
+            $problem = 'It has no settings.'
         } else {
             $result = foreach ($s in $data.Settings) {
                 [pscustomobject]@{

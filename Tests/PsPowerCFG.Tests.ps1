@@ -608,16 +608,28 @@ Describe 'Error reporting' {
     }
     It 'undoes the earlier steps of a change that fails halfway' {
         $log = [System.Collections.Generic.List[string]]::new()
-        $steps = [Action[]]@({ $log.Add('write AC') }, { $log.Add('write DC'); throw 'denied' })
-        $undo = [Action[]]@({ $log.Add('undo AC') }, { $log.Add('undo DC') })
+        $steps = [Action[]]@(
+            { $log.Add('write AC') }
+            { $log.Add('write DC'); throw 'denied' }
+        )
+        $undo = [Action[]]@(
+            { $log.Add('undo AC') }
+            { $log.Add('undo DC') }
+        )
         $r = [PsPowerCfg.Safe]::RunWithRollback($steps, $undo)
         $log -join ', ' | Should -Be 'write AC, write DC, undo AC'
         $r.Failed | Should -BeTrue
         $r.Error.Message | Should -BeLike '*denied*were undone*'
     }
     It 'says so when the undo fails too' {
-        $steps = [Action[]]@({}, { throw 'denied' })
-        $undo = [Action[]]@({ throw 'locked' }, {})
+        $steps = [Action[]]@(
+            { $null = 1 }
+            { throw 'denied' }
+        )
+        $undo = [Action[]]@(
+            { throw 'locked' }
+            { $null = 1 }
+        )
         $r = [PsPowerCfg.Safe]::RunWithRollback($steps, $undo)
         $r.Error.Message | Should -BeLike '*denied*still in place*locked*'
     }
@@ -649,6 +661,7 @@ Describe 'Power baseline files' {
         @{ Case = 'text that is not JSON'; Text = 'hello' }
         @{ Case = 'other JSON'; Text = '{"a":1}' }
         @{ Case = 'a newer format'; Text = '{"FormatVersion":2,"Settings":[]}' }
+        @{ Case = 'a file without settings'; Text = '{"FormatVersion":1}' }
         @{ Case = 'a setting without a GUID'; Text = '{"FormatVersion":1,"Settings":[{"Guid":"x"}]}' }
     ) {
         $file = Join-Path -Path $TestDrive -ChildPath 'bad.json'
@@ -684,7 +697,8 @@ Describe 'PPM profiles' {
             $text = powercfg.exe /queryprofile SCHEME_BALANCED $p.Guid
             $hex = @($text | Select-String -Pattern '^ {4}\S.*0x([0-9a-f]{8})\s*$' |
                     ForEach-Object -Process { [Convert]::ToUInt32($_.Matches[0].Groups[1].Value, 16) })
-            $ours = @($p | Get-PowerProfileSetting -Scheme SCHEME_BALANCED | ForEach-Object -Process { $_.AcValue; $_.DcValue } |
+            $ours = @($p | Get-PowerProfileSetting -Scheme SCHEME_BALANCED |
+                    ForEach-Object -Process { $_.AcValue; $_.DcValue } |
                     Where-Object -FilterScript { $null -ne $_ })
             $ours -join ',' | Should -Be ($hex -join ',') -Because $p.Name
             $compared += $ours.Count
@@ -716,6 +730,11 @@ Describe 'PPM profiles' {
         $r.DcValue | Should -Be 91
         $r.AcValue | Should -Be $before.AcValue
         (powercfg.exe /queryprofile SCHEME_BALANCED PROFILE_ECO PERFEPP | Out-String) | Should -Match '0x0000005b'
+
+        # powercfg answers "Invalid Parameters" for any scheme that is not based on Balanced.
+        $where.Scheme = 'SCHEME_MIN'
+        { Set-PowerProfileSetting @where -DcValue 91 -ErrorAction Stop } |
+            Should -Throw -ErrorId 'SetPowerProfileSettingFailed,Set-PowerProfileSetting'
     }
 }
 

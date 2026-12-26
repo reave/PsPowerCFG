@@ -8,6 +8,9 @@ function Set-PowerProfileSetting {
         value back to confirm it. powercfg.exe accepts values out of range and settings
         that are not processor settings. This function refuses both.
 
+        powercfg.exe accepts profile values only for the Balanced scheme and its copies, and
+        for overlay schemes.
+
         Windows has no option to remove a value from a profile. Note the current value with
         Get-PowerProfileSetting first.
     .EXAMPLE
@@ -96,7 +99,9 @@ function Set-PowerProfileSetting {
         if (-not $PSCmdlet.ShouldProcess($target, "Set $what")) { return }
         foreach ($write in $writes) {
             $arguments = @($write.Option, "$schemeGuid", "$profileGuid", "$setGuid", "$($write.Value)")
-            [void](Invoke-PowerCfg -Cmdlet $PSCmdlet -ArgumentList $arguments)
+            # The read below finds a failed write and explains it better than powercfg.exe,
+            # which says only "Invalid Parameters".
+            $write.Output = Invoke-PowerCfg -Cmdlet $PSCmdlet -ArgumentList $arguments -IgnoreExitCode
         }
         Update-ActivePowerScheme -Cmdlet $PSCmdlet
 
@@ -104,7 +109,8 @@ function Set-PowerProfileSetting {
         foreach ($write in $writes) {
             if ($after -and $after.($write.Property) -eq $write.Value) { continue }
             $exception = [System.InvalidOperationException]::new(
-                "powercfg $($write.Option) exited 0, but the change did not take effect.")
+                "powercfg $($write.Option) did not set the value. It accepts profile values only for the " +
+                'Balanced scheme, its copies and overlay schemes. ' + "$($write.Output)".Trim())
             $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new(
                     $exception,
                     'SetPowerProfileSettingFailed',

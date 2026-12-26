@@ -5,7 +5,8 @@ function Import-PowerBaseline {
     .DESCRIPTION
         Compares the scheme with the file and writes only the settings that differ.
         Settings in the file that this computer does not have are skipped with one warning.
-        Settings that are not in the file are left alone.
+        Settings that are not in the file are left alone. Values are written as they are in the
+        file, without a range check, because a scheme can hold values out of range.
     .EXAMPLE
         Import-PowerBaseline -Path .\baseline.json -WhatIf
 

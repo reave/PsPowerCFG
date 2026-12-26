@@ -5,7 +5,19 @@ permissions:
 jobs:
   probe:
     runs-on: windows-11-arm
+    env:
+      PSPOWERCFG_MUTATING: '1'
     steps:
       - uses: actions/checkout@v5
       - shell: powershell
-        run: .\probe.ps1
+        run: |
+          Install-Module Pester -MinimumVersion 5.0 -Scope AllUsers -Force -SkipPublisherCheck
+          Set-Content run.ps1 -Value @'
+          Set-Location $PSScriptRoot; whoami /groups | sls 'Label|544' | Out-File out.txt
+          try { $c=New-PesterConfiguration; $c.Run.Path='.\Tests'; $c.Output.Verbosity='Detailed'; $c.Output.CIFormat='None'; Invoke-Pester -Configuration $c *>&1 | Out-File out.txt -Append -Width 300 } catch { "$_" | Out-File out.txt -Append }
+          'DONE' | Out-File done.txt
+          '@
+          icacls . /grant '*S-1-5-32-545:(OI)(CI)M' | select -last 1
+          runas.exe /trustlevel:0x20000 "powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PWD\run.ps1"
+          for($i=0;$i -lt 200 -and -not (Test-Path done.txt);$i++){ Start-Sleep 1 }
+          Get-Content out.txt; exit 0
