@@ -1,0 +1,11 @@
+name: Probe
+on: [pull_request]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v5
+      - shell: pwsh
+        run: .\probe.ps1
