@@ -7,5 +7,5 @@ jobs:
     runs-on: windows-11-arm
     steps:
       - uses: actions/checkout@v5
-      - shell: pwsh
+      - shell: powershell
         run: .\probe.ps1

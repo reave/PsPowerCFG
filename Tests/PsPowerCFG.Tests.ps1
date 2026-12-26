@@ -526,9 +526,15 @@ Describe 'Setting changes' -Tag 'Mutating' -Skip:(-not $runMutating) {
     It 'Import-PowerBaseline skips a setting that this computer does not have, with a warning' {
         $file = Join-Path -Path $TestDrive -ChildPath 'foreign.json'
         $foreign = [guid]::NewGuid()
-        $setting = '{"SubgroupGuid":"238c9fa8-0aad-41ed-83f4-97be242c8f20","Guid":"' + $foreign +
-            '","Name":"Foreign","Alias":null,"AcValue":1,"DcValue":2}'
-        [IO.File]::WriteAllText($file, '{"FormatVersion":1,"Settings":[' + $setting + ']}')
+        $setting = @{
+            SubgroupGuid = '238c9fa8-0aad-41ed-83f4-97be242c8f20'
+            Guid         = "$foreign"
+            Name         = 'Foreign'
+            Alias        = $null
+            AcValue      = 1
+            DcValue      = 2
+        }
+        [IO.File]::WriteAllText($file, (@{ FormatVersion = 1; Settings = @($setting) } | ConvertTo-Json -Depth 4))
         $params = @{ Path = $file; Scheme = $script:copy.Guid }
         Import-PowerBaseline @params -WarningVariable warned -WarningAction SilentlyContinue
         "$warned" | Should -BeLike '1 setting(s)*skipped*'
@@ -616,15 +622,19 @@ Describe 'Error reporting' {
         $r.Error.Message | Should -BeLike '*denied*still in place*locked*'
     }
     It 'returns the readable settings and one error for each unreadable one' -Skip:(-not $isDisposable) {
-        # A setting that is registered without any value.
+        # A setting that is registered with a range but without any value.
         $broken = [guid]::NewGuid()
         $sleep = '238c9fa8-0aad-41ed-83f4-97be242c8f20'
         $key = "SYSTEM\CurrentControlSet\Control\Power\PowerSettings\$sleep\$broken"
-        [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($key).Dispose()
+        $created = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($key)
         try {
+            $created.SetValue('FriendlyName', 'PsPowerCFG broken setting')
+            $created.SetValue('ValueMin', 0, 'DWord')
+            $created.SetValue('ValueMax', 5, 'DWord')
             $quiet = @{ ErrorVariable = 'err'; ErrorAction = 'SilentlyContinue' }
             $settings = @(Get-PowerSetting -Subgroup SUB_SLEEP -IncludeHidden @quiet)
         } finally {
+            $created.Dispose()
             [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKeyTree($key)
         }
         $settings.Alias | Should -Contain 'STANDBYIDLE'
@@ -639,10 +649,7 @@ Describe 'Power baseline files' {
         @{ Case = 'text that is not JSON'; Text = 'hello' }
         @{ Case = 'other JSON'; Text = '{"a":1}' }
         @{ Case = 'a newer format'; Text = '{"FormatVersion":2,"Settings":[]}' }
-        @{ Case = 'a value that is not a number'; Text = '{"FormatVersion":1,"Settings":[{"SubgroupGuid":' +
-                '"238c9fa8-0aad-41ed-83f4-97be242c8f20","Guid":"29f6c1db-86da-48c5-9fdb-f2b67b1f44da",' +
-                '"Name":"n","Alias":"a","AcValue":"x","DcValue":1}]}'
-        }
+        @{ Case = 'a setting without a GUID'; Text = '{"FormatVersion":1,"Settings":[{"Guid":"x"}]}' }
     ) {
         $file = Join-Path -Path $TestDrive -ChildPath 'bad.json'
         [IO.File]::WriteAllText($file, $Text)
@@ -671,12 +678,13 @@ Describe 'PPM profiles' {
         (Get-PowerProfile -Name PROFILE_ECO).Alias | Should -Be 'PROFILE_ECO'
     }
     It 'Get-PowerProfileSetting returns the values that powercfg /queryprofile prints' {
+        # Balanced: on a clean installation the other schemes have no profile values.
         $compared = 0
         foreach ($p in Get-PowerProfile) {
-            $text = powercfg.exe /queryprofile SCHEME_CURRENT $p.Guid
+            $text = powercfg.exe /queryprofile SCHEME_BALANCED $p.Guid
             $hex = @($text | Select-String -Pattern '^ {4}\S.*0x([0-9a-f]{8})\s*$' |
                     ForEach-Object -Process { [Convert]::ToUInt32($_.Matches[0].Groups[1].Value, 16) })
-            $ours = @($p | Get-PowerProfileSetting | ForEach-Object -Process { $_.AcValue; $_.DcValue } |
+            $ours = @($p | Get-PowerProfileSetting -Scheme SCHEME_BALANCED | ForEach-Object -Process { $_.AcValue; $_.DcValue } |
                     Where-Object -FilterScript { $null -ne $_ })
             $ours -join ',' | Should -Be ($hex -join ',') -Because $p.Name
             $compared += $ours.Count
@@ -700,14 +708,14 @@ Describe 'PPM profiles' {
             Should -Throw -ErrorId 'NoValueSpecified,Set-PowerProfileSetting'
     }
     It 'Set-PowerProfileSetting writes a value (verified with powercfg)' -Skip:(-not $isDisposable) {
-        $where = @{ PpmProfile = 'PROFILE_ECO'; Setting = 'PERFEPP' }
+        $where = @{ Scheme = 'SCHEME_BALANCED'; PpmProfile = 'PROFILE_ECO'; Setting = 'PERFEPP' }
         $before = Get-PowerProfileSetting @where
         Set-PowerProfileSetting @where -DcValue 91 -WhatIf
         (Get-PowerProfileSetting @where).DcValue | Should -Be $before.DcValue
         $r = Set-PowerProfileSetting @where -DcValue 91 -PassThru
         $r.DcValue | Should -Be 91
         $r.AcValue | Should -Be $before.AcValue
-        (powercfg.exe /queryprofile SCHEME_CURRENT PROFILE_ECO PERFEPP | Out-String) | Should -Match '0x0000005b'
+        (powercfg.exe /queryprofile SCHEME_BALANCED PROFILE_ECO PERFEPP | Out-String) | Should -Match '0x0000005b'
     }
 }
 
@@ -1366,13 +1374,17 @@ try {
         }
         $source = [IO.Path]::Combine($copy, 'Native', 'PsPowerCfg.Native.cs')
         [IO.File]::AppendAllText($source, "// $([guid]::NewGuid())")
-        $command = "`$env:TEMP = `$env:TMP = 'C:\does\not\exist'; " +
-            "Import-Module '$copy\PsPowerCFG.psd1'; " +
-            "'LOCATION=' + [PsPowerCfg.PowerApi].Assembly.Location; `$env:TEMP"
+        $command = @(
+            "`$env:TEMP = `$env:TMP = 'C:\does\not\exist'"
+            "Import-Module '$copy\PsPowerCFG.psd1'"
+            "'LOCATION=' + [PsPowerCfg.PowerApi].Assembly.Location"
+            '$env:TEMP'
+        ) -join '; '
         $exe = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
         $output = (& $exe -NoProfile -ExecutionPolicy Bypass -Command $command 2>&1 | Out-String) -replace '\s'
-        $output | Should -Match '^LOCATION=(.+\.dll)C:\\does\\not\\exist$'
-        [IO.File]::Delete($Matches[1])
+        $pattern = '^LOCATION=(.+\.dll)C:\\does\\not\\exist$'
+        $output | Should -Match $pattern
+        [IO.File]::Delete([regex]::Match($output, $pattern).Groups[1].Value)
     }
 
     Context 'elevated cache folder' -Skip:(-not $isAdmin) {

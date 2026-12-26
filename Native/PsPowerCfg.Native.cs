@@ -726,6 +726,11 @@ namespace PsPowerCfg
                     }
                 }
             }
+            // Every read fails when the scheme does not exist. That is one problem, not one per setting.
+            if (result.Count == 0 && failures.Count > 1 && Array.TrueForAll(GetSchemes(), delegate(PowerScheme s) { return s.Guid != scheme; }))
+            {
+                throw failures[0].Error;
+            }
             return new PowerSettingList { Settings = result.ToArray(), Failures = failures.ToArray() };
         }
 
@@ -1866,6 +1871,56 @@ aded5e82-b909-4619-9949-f5d71dac0bcb    VIDEONORMALLEVEL
                 }
             }
             return ntPath;
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // powercfg /energy records with an event tracing session that outlives
+    // the process. When powercfg.exe is killed, the session has to be
+    // stopped here, or the next /energy fails with "already in use".
+    // ---------------------------------------------------------------
+    public static class EnergyTraceSession
+    {
+        private const string SessionName = "Power Efficiency Diagnostic Logger";
+        private const uint EVENT_TRACE_CONTROL_STOP = 1;
+        private const int WNODE_FLAG_TRACED_GUID = 0x00020000;
+        private const int NameBytes = 2048;
+
+        [DllImport("advapi32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+        private static extern uint ControlTraceW(ulong session, string name, IntPtr properties, uint control);
+
+        // Stops the session and deletes its unfinished log file. Returns the
+        // Win32 error: 0, or 4201 (ERROR_WMI_INSTANCE_NOT_FOUND) when the
+        // session was not running.
+        public static uint Stop()
+        {
+            // EVENT_TRACE_PROPERTIES: a 48-byte WNODE_HEADER, 14 ULONGs, a
+            // handle, then the offsets of the log file and session names.
+            int offsets = 48 + 14 * 4 + IntPtr.Size;
+            int size = offsets + 8;
+            int total = size + 2 * NameBytes;
+            IntPtr buffer = Marshal.AllocHGlobal(total);
+            try
+            {
+                Marshal.Copy(new byte[total], 0, buffer, total);
+                Marshal.WriteInt32(buffer, 0, total);
+                Marshal.WriteInt32(buffer, 44, WNODE_FLAG_TRACED_GUID);
+                Marshal.WriteInt32(buffer, offsets, size);
+                Marshal.WriteInt32(buffer, offsets + 4, size + NameBytes);
+                uint rc = ControlTraceW(0, SessionName, buffer, EVENT_TRACE_CONTROL_STOP);
+                if (rc == 0)
+                {
+                    string file = Marshal.PtrToStringUni(new IntPtr(buffer.ToInt64() + size));
+                    try { if (!string.IsNullOrEmpty(file)) { System.IO.File.Delete(file); } }
+                    catch (System.IO.IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+                return rc;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
         }
     }
 

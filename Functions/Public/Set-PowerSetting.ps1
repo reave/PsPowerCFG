@@ -157,6 +157,7 @@ function Set-PowerSetting {
                 $arguments = @($write[1], "$schemeGuid", "$subGuid", "$setGuid", "$($write[2])")
                 [void](Invoke-PowerCfg -Cmdlet $PSCmdlet -ArgumentList $arguments)
             }
+            Update-ActivePowerScheme -Cmdlet $PSCmdlet
             if ($PassThru) { Get-PowerSetting -Scheme $schemeGuid -Subgroup $subGuid -Setting $setGuid }
             return
         }

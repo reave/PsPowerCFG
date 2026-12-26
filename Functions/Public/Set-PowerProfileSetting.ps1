@@ -98,6 +98,7 @@ function Set-PowerProfileSetting {
             $arguments = @($write.Option, "$schemeGuid", "$profileGuid", "$setGuid", "$($write.Value)")
             [void](Invoke-PowerCfg -Cmdlet $PSCmdlet -ArgumentList $arguments)
         }
+        Update-ActivePowerScheme -Cmdlet $PSCmdlet
 
         $after = Get-PowerProfileSetting -Scheme $schemeGuid -PpmProfile $profileGuid -Setting $setGuid
         foreach ($write in $writes) {

@@ -78,7 +78,11 @@ function Invoke-PowerCfg {
         $stderr = $stderrTask.GetAwaiter().GetResult()
         $exitCode = $process.ExitCode
     } finally {
-        if ($started -and -not $process.HasExited) { $process.Kill() }
+        if ($started -and -not $process.HasExited) {
+            $process.Kill()
+            $process.WaitForExit()
+            if ($ArgumentList -contains '/energy') { [void][PsPowerCfg.EnergyTraceSession]::Stop() }
+        }
         $process.Dispose()
     }
 
