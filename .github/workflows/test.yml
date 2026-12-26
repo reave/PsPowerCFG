@@ -52,3 +52,47 @@ jobs:
           $config.Output.Verbosity = 'Detailed'
           $config.Output.CIFormat = 'GithubActions'
           Invoke-Pester -Configuration $config
+
+  unelevated:
+    name: Pester (powershell, not elevated)
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    env:
+      PSPOWERCFG_MUTATING: '1'
+      PSPOWERCFG_DISPOSABLE: '1'
+    steps:
+      - uses: actions/checkout@v5
+
+      # Hosted runners are elevated. runas /trustlevel starts a process in which the
+      # Administrators group is disabled, and returns without waiting for it.
+      - name: Run Pester without administrator rights
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module -Name Pester -MinimumVersion 5.0 -Scope AllUsers -Force -SkipPublisherCheck
+          $script = @'
+          Set-Location -Path $PSScriptRoot
+          $config = New-PesterConfiguration
+          $config.Run.Path = '.\Tests'
+          $config.Run.PassThru = $true
+          $config.Output.Verbosity = 'Detailed'
+          $config.Output.CIFormat = 'None'
+          $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+              ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          $result = Invoke-Pester -Configuration $config 6>&1 | Tee-Object -FilePath .\out.txt |
+              Where-Object { $_ -is [Pester.Run] }
+          "elevated=$isAdmin result=$($result.Result) failed=$($result.FailedCount)" |
+              Out-File -FilePath .\done.tmp
+          Move-Item -Path .\done.tmp -Destination .\done.txt
+          '@
+          [IO.File]::WriteAllText("$PWD\run-unelevated.ps1", $script)
+          $null = icacls.exe . /grant '*S-1-5-32-545:(OI)(CI)M'
+          $command = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PWD\run-unelevated.ps1"
+          runas.exe /trustlevel:0x20000 $command
+          for ($i = 0; $i -lt 600 -and -not (Test-Path -Path .\done.txt); $i++) { Start-Sleep -Seconds 1 }
+          Get-Content -Path .\out.txt
+          $summary = Get-Content -Path .\done.txt -Raw
+          $summary
+          if ($summary -notmatch '^elevated=False result=Passed failed=0') { exit 1 }

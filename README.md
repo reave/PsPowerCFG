@@ -188,8 +188,8 @@ They restore the original active scheme and delete only schemes whose name start
 `PsPowerCFG`, never a built-in GUID.
 
 A few tests change something that Windows has no way to put back, such as a value in a PPM profile.
-They run only when elevated with `PSPOWERCFG_DISPOSABLE` set to `1`. Set it only on a machine you
-throw away afterwards, such as the CI runner.
+They run only with `PSPOWERCFG_DISPOSABLE` set to `1`. Set it only on a machine you throw away
+afterwards, such as the CI runner.
 
 ## Contributing
 

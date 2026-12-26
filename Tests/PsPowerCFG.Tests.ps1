@@ -19,7 +19,7 @@ BeforeDiscovery {
     $runMutating = $env:PSPOWERCFG_MUTATING -eq '1'
     # Tests that leave something behind that Windows has no way to remove (values in PPM
     # profiles and overlay schemes). Only for a machine that is thrown away afterwards.
-    $isDisposable = $isAdmin -and $env:PSPOWERCFG_DISPOSABLE -eq '1'
+    $isDisposable = $env:PSPOWERCFG_DISPOSABLE -eq '1'
     # The style test needs PSScriptAnalyzer, which is optional.
     $hasAnalyzer = [bool](Get-Module -ListAvailable -Name PSScriptAnalyzer)
 }
@@ -633,7 +633,7 @@ Describe 'Error reporting' {
         $r = [PsPowerCfg.Safe]::RunWithRollback($steps, $undo)
         $r.Error.Message | Should -BeLike '*denied*still in place*locked*'
     }
-    It 'returns the readable settings and one error for each unreadable one' -Skip:(-not $isDisposable) {
+    It 'returns the readable settings and one error for each unreadable one' -Skip:(-not ($isDisposable -and $isAdmin)) {
         # A setting that is registered with a range but without any value.
         $broken = [guid]::NewGuid()
         $sleep = '238c9fa8-0aad-41ed-83f4-97be242c8f20'
