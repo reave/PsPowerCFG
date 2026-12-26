@@ -9,7 +9,7 @@ function Set-PowerProfileSetting {
         that are not processor settings. This function refuses both.
 
         powercfg.exe accepts profile values only for the Balanced scheme and its copies, and
-        for overlay schemes.
+        for overlay schemes. Requires an elevated session.
 
         Windows has no option to remove a value from a profile. Note the current value with
         Get-PowerProfileSetting first.
@@ -94,6 +94,7 @@ function Set-PowerProfileSetting {
             return
         }
 
+        Assert-IsAdmin -Cmdlet $PSCmdlet
         $what = @(foreach ($write in $writes) { "$($write.Property)=$($write.Value)" }) -join ', '
         $target = "$($r.Value.Name) ($setGuid) in profile $PpmProfile of scheme $schemeGuid"
         if (-not $PSCmdlet.ShouldProcess($target, "Set $what")) { return }

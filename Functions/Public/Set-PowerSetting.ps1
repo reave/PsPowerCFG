@@ -16,8 +16,8 @@ function Set-PowerSetting {
 
         When both values are given and one write fails, the other is put back.
 
-        On an overlay scheme (OVERLAY_SCHEME_MAX, ...) this runs powercfg.exe, and only
-        processor and graphics settings are supported.
+        On an overlay scheme (OVERLAY_SCHEME_MAX, ...) this runs powercfg.exe, needs an
+        elevated session, and supports only processor and graphics settings.
     .EXAMPLE
         Set-PowerSetting -Setting LIDACTION -AcValue 0 -DcValue 1
 
@@ -106,6 +106,7 @@ function Set-PowerSetting {
                     $Setting))
             return
         }
+        if ($isOverlay) { Assert-IsAdmin -Cmdlet $PSCmdlet }
 
         $r = [PsPowerCfg.Safe]::GetSetting($schemeGuid, $subGuid, $setGuid)
         if ($r.Failed) {

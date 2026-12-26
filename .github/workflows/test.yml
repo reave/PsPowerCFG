@@ -59,7 +59,6 @@ jobs:
     timeout-minutes: 15
     env:
       PSPOWERCFG_MUTATING: '1'
-      PSPOWERCFG_DISPOSABLE: '1'
     steps:
       - uses: actions/checkout@v5
 
@@ -79,6 +78,8 @@ jobs:
           $config.Run.PassThru = $true
           $config.Output.Verbosity = 'Detailed'
           $config.Output.CIFormat = 'None'
+          # The elevated jobs run it already.
+          $config.Filter.ExcludeTag = 'Style'
           $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
               ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
           $result = Invoke-Pester -Configuration $config 6>&1 | Tee-Object -FilePath .\out.txt |

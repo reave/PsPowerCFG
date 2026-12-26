@@ -23,14 +23,14 @@ captured in memory and exit codes checked.
 | `Export-PowerScheme` | `/export` | `powercfg.exe` (no public export API for `.pow`) |
 | `Restore-DefaultPowerScheme` | `/restoredefaultschemes` | `powrprof.dll` |
 | `Get-PowerSetting` | `/query`, `/qh` | `powrprof.dll` |
-| `Set-PowerSetting` | `/setacvalueindex`, `/setdcvalueindex` | `powrprof.dll` (`powercfg.exe` for overlay schemes) |
+| `Set-PowerSetting` | `/setacvalueindex`, `/setdcvalueindex` | `powrprof.dll` (`powercfg.exe` and admin for overlay schemes) |
 | `Set-PowerTimeout` | `/change` | `powrprof.dll` |
 | `Reset-PowerSetting` | none | `powrprof.dll` |
 | `Compare-PowerScheme` | none | `powrprof.dll` |
 | `Export-PowerBaseline`, `Import-PowerBaseline` | none | `powrprof.dll`, JSON file |
 | `Get-PowerProfile` | `/listprofiles` | `powercfg.exe` (no public API) |
 | `Get-PowerProfileSetting` | `/queryprofile` | `powercfg.exe` (no public API) |
-| `Set-PowerProfileSetting` | `/setacprofileindex`, `/setdcprofileindex` | `powercfg.exe`, result verified |
+| `Set-PowerProfileSetting` | `/setacprofileindex`, `/setdcprofileindex` | `powercfg.exe`, result verified (admin) |
 | `Remove-PowerSetting` | `/deletesetting` | `powrprof.dll` (admin) |
 | `Set-PowerSettingAttribute` | `/attributes` | `powrprof.dll` (admin) |
 | `Get-PowerAlias` | `/aliases`, `/aliasesh` | built-in table |
@@ -188,8 +188,8 @@ They restore the original active scheme and delete only schemes whose name start
 `PsPowerCFG`, never a built-in GUID.
 
 A few tests change something that Windows has no way to put back, such as a value in a PPM profile.
-They run only with `PSPOWERCFG_DISPOSABLE` set to `1`. Set it only on a machine you throw away
-afterwards, such as the CI runner.
+They run only when elevated with `PSPOWERCFG_DISPOSABLE` set to `1`. Set it only on a machine you
+throw away afterwards, such as the CI runner.
 
 ## Contributing
 

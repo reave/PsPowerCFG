@@ -19,7 +19,7 @@ BeforeDiscovery {
     $runMutating = $env:PSPOWERCFG_MUTATING -eq '1'
     # Tests that leave something behind that Windows has no way to remove (values in PPM
     # profiles and overlay schemes). Only for a machine that is thrown away afterwards.
-    $isDisposable = $env:PSPOWERCFG_DISPOSABLE -eq '1'
+    $isDisposable = $isAdmin -and $env:PSPOWERCFG_DISPOSABLE -eq '1'
     # The style test needs PSScriptAnalyzer, which is optional.
     $hasAnalyzer = [bool](Get-Module -ListAvailable -Name PSScriptAnalyzer)
 }
@@ -85,7 +85,7 @@ Describe 'Module' {
     }
 }
 
-Describe 'Code style' -Skip:(-not $hasAnalyzer) {
+Describe 'Code style' -Tag 'Style' -Skip:(-not $hasAnalyzer) {
     It 'passes PSScriptAnalyzer with the repository settings' {
         # A separate process of the same edition: inside Pester, with the module imported, the
         # analyzer's own command lookup fails intermittently.
@@ -633,7 +633,7 @@ Describe 'Error reporting' {
         $r = [PsPowerCfg.Safe]::RunWithRollback($steps, $undo)
         $r.Error.Message | Should -BeLike '*denied*still in place*locked*'
     }
-    It 'returns the rest and one error for each unreadable setting' -Skip:(-not ($isDisposable -and $isAdmin)) {
+    It 'returns the rest and one error for each unreadable setting' -Skip:(-not $isDisposable) {
         # A setting that is registered with a range but without any value.
         $broken = [guid]::NewGuid()
         $sleep = '238c9fa8-0aad-41ed-83f4-97be242c8f20'
@@ -721,6 +721,10 @@ Describe 'PPM profiles' {
         { Set-PowerProfileSetting @eco -Setting PERFEPP } |
             Should -Throw -ErrorId 'NoValueSpecified,Set-PowerProfileSetting'
     }
+    It 'Set-PowerProfileSetting throws ElevationRequired when not elevated' -Skip:$isAdmin {
+        { Set-PowerProfileSetting -PpmProfile PROFILE_ECO -Setting PERFEPP -DcValue 91 } |
+            Should -Throw -ErrorId 'ElevationRequired,Set-PowerProfileSetting'
+    }
     It 'Set-PowerProfileSetting writes a value (verified with powercfg)' -Skip:(-not $isDisposable) {
         $where = @{ Scheme = 'SCHEME_BALANCED'; PpmProfile = 'PROFILE_ECO'; Setting = 'PERFEPP' }
         $before = Get-PowerProfileSetting @where
@@ -755,6 +759,10 @@ Describe 'Overlay schemes' {
     It 'Reset-PowerSetting says that an overlay has no defaults' {
         { Reset-PowerSetting -Scheme OVERLAY_SCHEME_MAX -Setting PERFEPP -ErrorAction Stop } |
             Should -Throw -ErrorId 'NoDefaultValue,Reset-PowerSetting'
+    }
+    It 'Set-PowerSetting throws ElevationRequired when not elevated' -Skip:$isAdmin {
+        { Set-PowerSetting -Scheme OVERLAY_SCHEME_MAX -Setting PERFEPP -AcValue 13 } |
+            Should -Throw -ErrorId 'ElevationRequired,Set-PowerSetting'
     }
     It 'Set-PowerSetting writes a processor setting (verified with powercfg)' -Skip:(-not $isDisposable) {
         $params = @{ Scheme = 'OVERLAY_SCHEME_MAX'; Setting = 'PERFEPP' }
