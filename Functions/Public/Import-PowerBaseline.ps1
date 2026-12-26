@@ -8,7 +8,7 @@ function Import-PowerBaseline {
         Settings that are not in the file are left alone.
 
         A value out of range is an error for that setting, and the others are still written.
-        -Force writes it anyway.
+        -Force tries to write it anyway, but Windows itself refuses some values.
     .EXAMPLE
         Import-PowerBaseline -Path .\baseline.json -WhatIf
 

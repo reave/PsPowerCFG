@@ -536,8 +536,19 @@ Describe 'Setting changes' -Tag 'Mutating' -Skip:(-not $runMutating) {
         "$($err.FullyQualifiedErrorId)" | Should -BeLike '*PowerSettingValueOutOfRange*'
         (Get-PowerSetting -Scheme $script:copy.Guid -Setting VIDEOIDLE).AcValue | Should -Be 78
         (Get-PowerSetting -Scheme $script:copy.Guid -Setting PBUTTONACTION).AcValue | Should -Not -Be 999
-        Import-PowerBaseline @params -Force
-        (Get-PowerSetting -Scheme $script:copy.Guid -Setting PBUTTONACTION).AcValue | Should -Be 999
+        # Windows refuses an index that does not exist. Without elevation it reports success and
+        # keeps the old value, which must be an error as well.
+        Import-PowerBaseline @params -Force -ErrorVariable err -ErrorAction SilentlyContinue
+        "$($err.FullyQualifiedErrorId)" | Should -BeLike '*SetPowerSettingFailed*'
+        (Get-PowerSetting -Scheme $script:copy.Guid -Setting PBUTTONACTION).AcValue | Should -Not -Be 999
+    }
+
+    It 'Set-PowerSetting -Force writes a number out of range or reports that it did not' {
+        $where = @{ Scheme = $script:copy.Guid; Setting = 'PROCTHROTTLEMIN' }
+        Set-PowerSetting @where -AcValue 150 -Force -ErrorVariable err -ErrorAction SilentlyContinue
+        $after = (Get-PowerSetting @where).AcValue
+        Write-Host "    PROCTHROTTLEMIN 150 -Force: value $after, error '$err'"
+        ($after -eq 150) | Should -Be ($err.Count -eq 0)
     }
 
     It 'Import-PowerBaseline skips a setting that this computer does not have, with a warning' {
@@ -707,21 +718,6 @@ Describe 'PPM profiles' {
         $ours.Name | Should -Not -Contain ''
         (Get-PowerProfile -Name PROFILE_ECO).Alias | Should -Be 'PROFILE_ECO'
     }
-    It 'Get-PowerProfileSetting returns the values that powercfg /queryprofile prints' {
-        # Balanced: on a clean installation the other schemes have no profile values.
-        $compared = 0
-        foreach ($p in Get-PowerProfile) {
-            $text = powercfg.exe /queryprofile SCHEME_BALANCED $p.Guid
-            $hex = @($text | Select-String -Pattern '^ {4}\S.*0x([0-9a-f]{8})\s*$' |
-                    ForEach-Object -Process { [Convert]::ToUInt32($_.Matches[0].Groups[1].Value, 16) })
-            $ours = @($p | Get-PowerProfileSetting -Scheme SCHEME_BALANCED |
-                    ForEach-Object -Process { $_.AcValue; $_.DcValue } |
-                    Where-Object -FilterScript { $null -ne $_ })
-            $ours -join ',' | Should -Be ($hex -join ',') -Because $p.Name
-            $compared += $ours.Count
-        }
-        $compared | Should -BeGreaterThan 0
-    }
     It 'reports a scheme that does not exist, and a profile name that is not known' {
         $unknown = [guid]::NewGuid()
         { Get-PowerProfileSetting -PpmProfile PROFILE_ECO -Scheme $unknown -ErrorAction Stop } |
@@ -756,6 +752,22 @@ Describe 'PPM profiles' {
         $where.Scheme = 'SCHEME_MIN'
         { Set-PowerProfileSetting @where -DcValue 91 -ErrorAction Stop } |
             Should -Throw -ErrorId 'SetPowerProfileSettingFailed,Set-PowerProfileSetting'
+    }
+    It 'Get-PowerProfileSetting returns the values that powercfg /queryprofile prints' {
+        # After the write test, so that CI has a value to compare on Windows Server too, where
+        # a clean installation has none.
+        $compared = 0
+        foreach ($p in Get-PowerProfile) {
+            $text = powercfg.exe /queryprofile SCHEME_BALANCED $p.Guid
+            $hex = @($text | Select-String -Pattern '^ {4}\S.*0x([0-9a-f]{8})\s*$' |
+                    ForEach-Object -Process { [Convert]::ToUInt32($_.Matches[0].Groups[1].Value, 16) })
+            $ours = @($p | Get-PowerProfileSetting -Scheme SCHEME_BALANCED |
+                    ForEach-Object -Process { $_.AcValue; $_.DcValue } |
+                    Where-Object -FilterScript { $null -ne $_ })
+            $ours -join ',' | Should -Be ($hex -join ',') -Because $p.Name
+            $compared += $ours.Count
+        }
+        if (-not $compared) { Set-ItResult -Skipped -Because 'Balanced has no profile values here' }
     }
 }
 

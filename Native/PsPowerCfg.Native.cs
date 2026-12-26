@@ -1287,7 +1287,18 @@ aded5e82-b909-4619-9949-f5d71dac0bcb    VIDEONORMALLEVEL
                 steps.Add(delegate { if (scheme == PowerApi.GetActiveScheme()) { PowerApi.SetActiveScheme(scheme); } });
                 undo.Add(delegate { });
                 PowerApi.RunWithRollback(steps.ToArray(), undo.ToArray());
-                return PowerApi.GetSetting(scheme, subgroup, setting, null);
+                // Without elevation Windows can report success for a value that it
+                // does not accept, and keep the old one. Under a policy the read
+                // returns the policy's value, so it proves nothing there.
+                PowerSetting now = PowerApi.GetSetting(scheme, subgroup, setting, null);
+                bool acLost = writeAc && !now.AcPolicyManaged && now.AcValue != acValue;
+                bool dcLost = writeDc && !now.DcPolicyManaged && now.DcValue != dcValue;
+                if (acLost || dcLost)
+                {
+                    throw new InvalidOperationException("Windows did not keep the " + (acLost ? "AC" : "DC") + " value " +
+                        (acLost ? acValue : dcValue) + " for '" + now.Name + "'. The value is now " + (acLost ? now.AcValue : now.DcValue) + ".");
+                }
+                return now;
             });
         }
 
