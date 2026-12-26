@@ -34,7 +34,7 @@ jobs:
           [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
           Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
           Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0 -Scope CurrentUser -Force
-          if (-not (Get-Module -ListAvailable -Name Pester | Where-Object Version -ge 5.0)) {
+          if (-not (Get-Module -ListAvailable -Name Pester | Where-Object Version -ge '5.0')) {
               Install-Module -Name Pester -MinimumVersion 5.0 -Scope CurrentUser -Force -SkipPublisherCheck
           }
 
