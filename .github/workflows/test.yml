@@ -11,15 +11,17 @@ permissions:
 
 jobs:
   pester:
-    name: Pester (${{ matrix.shell }})
-    # The only hosted image with client Windows. On the Server images powercfg.exe itself fails
-    # /systempowerreport (0x2) and /srumutil (0x1f).
-    runs-on: windows-11-arm
+    name: Pester (${{ matrix.shell }}, ${{ matrix.os }})
+    # windows-11-arm is the only hosted image with client Windows. windows-latest adds x64, but
+    # it is Server, where powercfg.exe itself fails /systempowerreport (0x2) and /srumutil
+    # (0x1f), so the tests that need those are excluded there.
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         shell: [powershell, pwsh]
+        os: [windows-11-arm, windows-latest]
     defaults:
       run:
         shell: ${{ matrix.shell }}
@@ -51,6 +53,7 @@ jobs:
           $config.Run.Exit = $true
           $config.Output.Verbosity = 'Detailed'
           $config.Output.CIFormat = 'GithubActions'
+          if ('${{ matrix.os }}' -eq 'windows-latest') { $config.Filter.ExcludeTag = 'Client', 'Style' }
           Invoke-Pester -Configuration $config
 
   unelevated:

@@ -191,6 +191,9 @@ A few tests change something that Windows has no way to put back, such as a valu
 They run only when elevated with `PSPOWERCFG_DISPOSABLE` set to `1`. Set it only on a machine you
 throw away afterwards, such as the CI runner.
 
+Tests tagged `Client` need Windows 10 or 11, because `powercfg.exe` can't write those reports on
+Windows Server.
+
 ## Contributing
 
 Code and documentation follow the rules in [Code and documentation style](STYLE.md). Before you

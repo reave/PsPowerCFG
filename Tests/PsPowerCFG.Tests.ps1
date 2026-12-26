@@ -523,6 +523,23 @@ Describe 'Setting changes' -Tag 'Mutating' -Skip:(-not $runMutating) {
         Compare-PowerScheme -BaselinePath $file -DifferenceScheme $script:copy.Guid | Should -BeNullOrEmpty
     }
 
+    It 'Import-PowerBaseline refuses a value out of range, writes the rest, and obeys -Force' {
+        $file = Join-Path -Path $TestDrive -ChildPath 'range.json'
+        $null = Export-PowerBaseline -Scheme $script:copy.Guid -Path $file
+        $baseline = [IO.File]::ReadAllText($file) | ConvertFrom-Json
+        ($baseline.Settings | Where-Object -Property Alias -EQ -Value 'PBUTTONACTION').AcValue = 999
+        ($baseline.Settings | Where-Object -Property Alias -EQ -Value 'VIDEOIDLE').AcValue = 78
+        [IO.File]::WriteAllText($file, ($baseline | ConvertTo-Json -Depth 4))
+        $params = @{ Path = $file; Scheme = $script:copy.Guid }
+
+        Import-PowerBaseline @params -ErrorVariable err -ErrorAction SilentlyContinue
+        "$($err.FullyQualifiedErrorId)" | Should -BeLike '*PowerSettingValueOutOfRange*'
+        (Get-PowerSetting -Scheme $script:copy.Guid -Setting VIDEOIDLE).AcValue | Should -Be 78
+        (Get-PowerSetting -Scheme $script:copy.Guid -Setting PBUTTONACTION).AcValue | Should -Not -Be 999
+        Import-PowerBaseline @params -Force
+        (Get-PowerSetting -Scheme $script:copy.Guid -Setting PBUTTONACTION).AcValue | Should -Be 999
+    }
+
     It 'Import-PowerBaseline skips a setting that this computer does not have, with a warning' {
         $file = Join-Path -Path $TestDrive -ChildPath 'foreign.json'
         $foreign = [guid]::NewGuid()
@@ -1176,14 +1193,14 @@ Describe 'Report functions' {
     }
 
     Context 'elevated' -Skip:(-not $isAdmin) {
-        It 'Export-SystemPowerReport writes HTML and returns FileInfo' {
+        It 'Export-SystemPowerReport writes HTML and returns FileInfo' -Tag 'Client' {
             $f = Export-SystemPowerReport -OutFile (Join-Path -Path $script:out -ChildPath 'spr') -Duration 1
             $f | Should -BeOfType [IO.FileInfo]
             $f.Extension | Should -Be '.html'
             $f.Exists | Should -BeTrue
         }
 
-        It 'Export-SystemPowerReport XML round-trips through -ReformatXml' {
+        It 'Export-SystemPowerReport XML round-trips through -ReformatXml' -Tag 'Client' {
             $path = Join-Path -Path $script:out -ChildPath 'spr.xml'
             $x = Export-SystemPowerReport -FormatXml -OutFile $path -Duration 1
             $x.Extension | Should -Be '.xml'
@@ -1205,7 +1222,7 @@ Describe 'Report functions' {
             }
         }
 
-        It 'Export-SrumDb writes CSV by default' {
+        It 'Export-SrumDb writes CSV by default' -Tag 'Client' {
             $f = Export-SrumDb -OutFile (Join-Path -Path $script:out -ChildPath 'srum')
             $f.Extension | Should -Be '.csv'
             $f.Exists | Should -BeTrue
@@ -1261,7 +1278,7 @@ Describe 'Report functions' {
             $x.OuterXml | Should -Match 'PsPowerCFG\.Test'
         }
 
-        It 'resolves relative paths against $PWD, not the process directory' {
+        It 'resolves relative paths against $PWD, not the process directory' -Tag 'Client' {
             Push-Location -Path $script:out
             try {
                 $f = Export-SystemPowerReport -OutFile 'rel.html' -Duration 1

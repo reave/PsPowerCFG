@@ -86,7 +86,9 @@ function Invoke-PowerCfg {
         $process.Dispose()
     }
 
-    if ($exitCode -ne 0 -and -not $IgnoreExitCode) {
+    if ($exitCode -ne 0 -and $IgnoreExitCode) {
+        Write-Verbose -Message "powercfg.exe exited with code $exitCode`: $("$stderr $stdout".Trim())"
+    } elseif ($exitCode -ne 0) {
         $message = (($stderr, $stdout) | Where-Object -FilterScript { $_ -and $_.Trim() } | Select-Object -First 1)
         if (-not $message) { $message = 'no output' }
         $exception = [System.ComponentModel.Win32Exception]::new(
